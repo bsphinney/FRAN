@@ -219,11 +219,25 @@ def xic_set_for(report, isfile=os.path.isfile):
     return d if isfile(os.path.join(d, XIC_DONE)) else None
 
 
+SEARCH_MARKER = "FRAN_SEARCH.json"       # written by sne_one.py beside an archived report
+
+
+def marker_sid(report):
+    """The search id in FRAN_SEARCH.json beside a report, or None (no marker, or unreadable)."""
+    try:
+        with open(os.path.join(os.path.dirname(report), SEARCH_MARKER)) as fh:
+            v = json.load(fh).get("search_id")
+        return str(v) if v else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def final_path(search_name, sid, root=None):
     return os.path.join(root or XIC_LANCE, f"{F._safe(F._strip_ts(search_name or 'search'))}__{str(sid)[:8]}.full.xic.lance")
 
 
-def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exists=os.path.lexists):
+def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exists=os.path.lexists,
+         marker=marker_sid):
     """searches: dicts sid, name, output_dir, n. Returns (jobs, skipped counts)."""
     jobs, skipped = [], {}
 
@@ -238,6 +252,10 @@ def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exis
         pair = next(((r, has_set(r)) for r in find_reports(names, s["output_dir"]) if has_set(r)), None)
         if not pair:
             skip("no_xic_dbs_on_flinders"); continue
+        # The report was found by NAME. A marker beside it that names another search settles it.
+        m = marker(pair[0])
+        if m and m != str(s["sid"]):
+            skip("folder_belongs_to_another_search"); continue
         out = final_path(s["name"], s["sid"])
         # A dataset only reaches its final path by rename AFTER a complete write, so one found there
         # without a registry row is whole: adopt it (re-read, register), never rewrite it.

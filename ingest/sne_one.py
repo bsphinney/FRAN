@@ -318,6 +318,24 @@ def flinders_has_report(sne, reports_root=None):
     return False
 
 
+SEARCH_MARKER = "FRAN_SEARCH.json"
+
+
+def write_search_marker(dest_report, sid, sne, n_precursors=None, fp=None):
+    """Write FRAN_SEARCH.json beside an archived report: which FRAN search this folder belongs to.
+    Folder and experiment names do not say (many are "Experiment1"); this does. Written as .part and
+    renamed. Returns the marker path."""
+    import json
+    d = os.path.dirname(os.path.abspath(dest_report))
+    rec = dict(search_id=str(sid), sne=str(sne), report=os.path.basename(dest_report),
+               n_precursors=n_precursors, fingerprint=fp, written_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    f = os.path.join(d, SEARCH_MARKER)
+    with open(f + ".part", "w") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(f + ".part", f)
+    return f
+
+
 def copy_report_to_flinders(report, sne, reports_root=None):
     """Copy the export folder that holds `report` to FRAN_reports/<stem>/<export folder>/.
 
@@ -598,6 +616,7 @@ def main():
     # An experiment FRAN already holds, exported again only for its XICs: its report is on Flinders
     # already. A second copy would give Hive's lane job two reports to choose between.
     existing = flinders_report_path(sne) if (archive and not ingest) else None
+    dst = None
     if archive:
         t0 = time.time()
         try:
@@ -613,17 +632,45 @@ def main():
             log(f"step 3 FAILED: report NOT archived on Flinders ({e}). The search is ingested but "
                 f"will get no spectrum lane until this script is re-run on it.")
 
+    def search_row():
+        con = db(); c = con.cursor()
+        if done:
+            c.execute("SELECT id, n_precursors_total FROM delimp_searches WHERE id=%s", (done[0],))
+        else:
+            c.execute("SELECT id, n_precursors_total FROM delimp_searches WHERE output_dir=%s ORDER BY ingested_at DESC LIMIT 1", (sne,))
+        r = c.fetchone(); con.close()
+        return r
+
+    # Say which FRAN search this archived folder belongs to: a marker beside the report, and the
+    # report's content fingerprint in FRAN. Neither may stop or fail the run.
+    row = None
+    if dst:
+        try:
+            row = search_row()
+            if row:
+                fp = None
+                try:
+                    import search_fingerprint as SF
+                    fp = SF.fingerprint(rep)
+                    con = db()
+                    try:
+                        log("fingerprint " + ("stored" if SF.store(con, row[0], fp, dst)
+                                              else "not stored (no delimp_search_fingerprint table yet)"))
+                    finally:
+                        con.close()
+                except Exception as e:  # noqa: BLE001
+                    log(f"fingerprint skipped ({e!r})"[:300])
+                log(f"marker written: {write_search_marker(dst, row[0], sne, row[1], fp)}")
+        except Exception as e:  # noqa: BLE001
+            log(f"search marker NOT written ({e!r})"[:300])
+
     # 4) XIC (if dbs present)
     if not xd:
         log(f"DONE ({'report only, no _XIC-DBs' if ingest else 'archive only'}): {name}")
         cleanup()
         sys.exit(4 if archive_failed else 0)
-    con = db(); c = con.cursor()
-    if done:
-        c.execute("SELECT id, n_precursors_total FROM delimp_searches WHERE id=%s", (done[0],))
-    else:
-        c.execute("SELECT id, n_precursors_total FROM delimp_searches WHERE output_dir=%s ORDER BY ingested_at DESC LIMIT 1", (sne,))
-    row = c.fetchone(); con.close()
+    if not row:
+        row = search_row()
     if not row:
         cleanup()
         # corpus_ingest's duplicate guard exits 0 without writing when another output_dir already

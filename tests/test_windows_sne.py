@@ -445,3 +445,17 @@ def test_leftover_xics_needs_the_export_ok_marker(tmp_path):
     (a / "r.xic.db").write_bytes(b"x"); (a / "EXPORT_OK.txt").write_text("1 files")
     (b / "r.xic.db").write_bytes(b"x")                       # newer, but the export never finished
     assert sne_one.leftover_xics(str(out)) == str(a)
+
+
+def test_search_marker_names_the_search_beside_the_report():
+    import json
+    import tempfile
+    import sne_one as S
+    d = tempfile.mkdtemp()
+    rep = os.path.join(d, "x_Report_FRAN (Normal).tsv")
+    open(rep, "w").close()
+    f = S.write_search_marker(rep, "abc-123", r"R:\Data\x\Experiment1.sne", 42, {"pairs_md5": "ff"})
+    assert os.path.basename(f) == "FRAN_SEARCH.json" and not os.path.exists(f + ".part")
+    m = json.load(open(f))
+    assert m["search_id"] == "abc-123" and m["n_precursors"] == 42 and m["fingerprint"] == {"pairs_md5": "ff"}
+    assert m["report"] == os.path.basename(rep)

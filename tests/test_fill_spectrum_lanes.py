@@ -872,3 +872,24 @@ def test_free_xic_dbs_never_touches_a_hand_export_folder():
         open(os.path.join(d, fn), "w").close()
     assert X.free_xic_dbs(d, "/l.lance", root=root) == (0, 0.0)
     assert os.path.exists(os.path.join(d, "a.xic.db"))
+
+
+def test_xic_plan_skips_a_folder_whose_marker_names_another_search():
+    import fill_spectronaut_xic_lanes as X
+    searches = [dict(sid="aaaaaaaa-1", name="Experiment1", output_dir=None, n=5),
+                dict(sid="bbbbbbbb-2", name="Experiment1", output_dir=None, n=5)]
+    jobs, skipped = X.plan(searches, {}, find_reports=lambda names, od: ["/r/Experiment1/x/rep.tsv"],
+                           has_set=lambda r: "/r/Experiment1/x/xic_dbs", exists=lambda p: False,
+                           marker=lambda r: "bbbbbbbb-2")
+    assert [j["sid"] for j in jobs] == ["bbbbbbbb-2"]
+    assert skipped == {"folder_belongs_to_another_search": 1}
+
+
+def test_marker_sid_reads_the_file_and_tolerates_none():
+    import fill_spectronaut_xic_lanes as X
+    d = tempfile.mkdtemp()
+    rep = os.path.join(d, "r.tsv")
+    assert X.marker_sid(rep) is None
+    with open(os.path.join(d, "FRAN_SEARCH.json"), "w") as fh:
+        json.dump({"search_id": "abc"}, fh)
+    assert X.marker_sid(rep) == "abc"
