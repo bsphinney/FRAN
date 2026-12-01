@@ -52,7 +52,7 @@ def from_rows(rows):
             z = ""
         r = norm_run(run)
         d = hashlib.md5(f"{r}\t{seq}\t{z}".encode()).digest()
-        k = d[:8]
+        k = d                               # the full 16 bytes: no pair is lost to a key collision
         if k in seen:                       # a fragment-level report repeats the precursor row
             continue
         seen.add(k); runs.add(r); precs.add(hashlib.md5(f"{seq}\t{z}".encode()).digest()[:8])

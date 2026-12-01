@@ -1,5 +1,8 @@
 -- A content fingerprint of each Spectronaut search's report (ingest/search_fingerprint.py), so a
 -- report or XIC folder found later on a share can be matched to its search whatever it is named.
+-- RUN AS THE INGEST SERVICE ACCOUNT (the role the ingest scripts connect as), so that it owns the
+-- table and can write to it. Created by another role, the scripts would see the table and fail to
+-- insert, and only log "fingerprint skipped".
 -- Additive: one new table, nothing existing is changed. Safe to run twice.
 CREATE TABLE IF NOT EXISTS delimp_search_fingerprint (
     search_id     uuid PRIMARY KEY REFERENCES delimp_searches(id) ON DELETE CASCADE,

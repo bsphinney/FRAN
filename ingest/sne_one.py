@@ -319,6 +319,7 @@ def flinders_has_report(sne, reports_root=None):
 
 
 SEARCH_MARKER = "FRAN_SEARCH.json"
+FP_MAX_GB = 2.0          # the fingerprint is computed here only for reports up to this size
 
 
 def write_search_marker(dest_report, sid, sne, n_precursors=None, fp=None):
@@ -651,6 +652,9 @@ def main():
                 fp = None
                 try:
                     import search_fingerprint as SF
+                    gb = os.path.getsize(rep) / 1e9
+                    if gb > FP_MAX_GB:      # a second full read of a huge report: Hive does those
+                        raise RuntimeError(f"report is {gb:.1f} GB (> {FP_MAX_GB} GB); left for Hive")
                     fp = SF.fingerprint(rep)
                     con = db()
                     try:

@@ -129,7 +129,20 @@ def full_row(fg, traces, run, db, rec, ident, sid, name):
     }
 
 
-def build_full(report, xic_dir, lance_path, sid, name):
+def db_run(fn):
+    """Run name of an XIC db file name."""
+    for suf in (".xic.db", ".sqlite"):
+        if fn.endswith(suf):
+            return fn[: -len(suf)]
+    return fn
+
+
+def runs_without_db(report_runs, db_files):
+    """Report runs (any spelling) that have no XIC db among db_files, normalised and sorted."""
+    return sorted(F.run_set(report_runs) - F.run_set(db_run(os.path.basename(f)) for f in db_files))
+
+
+def build_full(report, xic_dir, lance_path, sid, name, require_all_runs=False):
     """EVERY trace in the XIC dbs -> one Lance dataset, written a chunk at a time. Unlike
     xic_lance.process_one (targets at q <= 0.01 only) nothing is dropped: `identified` marks the
     rows process_one would have kept. Returns dict(n_rows, n_identified, n_traces, dbs, skipped)."""
@@ -149,6 +162,12 @@ def build_full(report, xic_dir, lance_path, sid, name):
                  if not os.path.basename(d).startswith("._"))
     if not dbs:
         raise ValueError(f"no *.xic.db / *.sqlite under {xic_dir}")
+    if require_all_runs:
+        # A set exported by hand has no COMPLETE.txt: nothing says the folder is whole, so it must
+        # hold a db for EVERY run of its own report. Checked before anything is read or written.
+        nodb = runs_without_db(idx, dbs)
+        if nodb:
+            raise RuntimeError(f"{len(nodb)} run(s) of the report have no XIC db (e.g. {nodb[:2]}): an incomplete set")
     schema = full_schema()
     st = dict(n_rows=0, n_identified=0, n_traces=0, dbs=len(dbs), runs=set(), report_runs=F.run_set(idx))
     wrote = [False]
@@ -161,11 +180,7 @@ def build_full(report, xic_dir, lance_path, sid, name):
             rows.clear()
 
     for db in dbs:
-        run = os.path.basename(db)
-        for suf in (".xic.db", ".sqlite"):
-            if run.endswith(suf):
-                run = run[: -len(suf)]
-                break
+        run = db_run(os.path.basename(db))
         idx_run = idx.get(run)
         if idx_run is None:
             # Every row of this db would lose its rt, q-value and identified flag. Not a lane.
@@ -249,12 +264,13 @@ def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exis
         if st.get("attempts", 0) >= MAX_ATTEMPTS:
             skip("parked"); continue
         names = F.candidate_names(s["name"], None, s["output_dir"], None)
-        pair = next(((r, has_set(r)) for r in find_reports(names, s["output_dir"]) if has_set(r)), None)
-        if not pair:
+        sets = [(r, has_set(r)) for r in find_reports(names, s["output_dir"]) if has_set(r)]
+        if not sets:
             skip("no_xic_dbs_on_flinders"); continue
-        # The report was found by NAME. A marker beside it that names another search settles it.
-        m = marker(pair[0])
-        if m and m != str(s["sid"]):
+        # Reports are found by NAME. A marker beside one that names ANOTHER search rules that folder
+        # out; the next folder of the same name may still be this search's.
+        pair = next((p for p in sets if marker(p[0]) in (None, str(s["sid"]))), None)
+        if not pair:
             skip("folder_belongs_to_another_search"); continue
         out = final_path(s["name"], s["sid"])
         # A dataset only reaches its final path by rename AFTER a complete write, so one found there
@@ -303,7 +319,7 @@ def plan_pairs(searches, state, pairs, exists=os.path.lexists, isfile=os.path.is
             skip("report_or_folder_missing"); continue
         out = final_path(s["name"], sid)
         jobs.append(dict(sid=sid, name=s["name"], n=s["n"], report=report, xic_dir=xic_dir, out=out,
-                         adopt=bool(exists(out))))
+                         adopt=bool(exists(out)), from_pairs=True))
     return jobs, skipped
 
 
@@ -325,21 +341,14 @@ def child(spec, jid):
             # A requeue keeps the job id: a half-written dataset from before the preemption is here.
             shutil.rmtree(inc, ignore_errors=True)
             os.makedirs(inc, exist_ok=True)
-            want = complete_count(xic_dir)
+            want = None if j.get("from_pairs") else complete_count(xic_dir)
             lpath = os.path.join(inc, os.path.basename(out))
-            st = build_full(report, xic_dir, lpath, sid, name)
+            st = build_full(report, xic_dir, lpath, sid, name, require_all_runs=bool(j.get("from_pairs")))
             if not st["n_identified"]:
                 raise RuntimeError(f"none of {st['n_rows']:,} precursors in the XIC dbs is identified in the "
                                    f"report: the wrong report for these dbs?")
             if want is not None and st["dbs"] != want:
                 raise RuntimeError(f"{st['dbs']} XIC dbs read, COMPLETE.txt says {want}: an incomplete or stale set")
-            if want is None:
-                # No COMPLETE.txt (a set exported by hand, named in --pairs): nothing says the folder
-                # is whole, so it must hold a db for EVERY run of its own report.
-                nodb = sorted(st["report_runs"] - st["runs"])
-                if nodb:
-                    raise RuntimeError(f"{len(nodb)} run(s) of the report have no XIC db (e.g. {nodb[:2]}) and the "
-                                       f"folder has no COMPLETE.txt: an incomplete set")
             # The archived report is found by NAME. A lane whose runs the search never had was built
             # from another analysis of the same name: do not keep it.
             extra = sorted(st["runs"] - corpus)
@@ -493,7 +502,9 @@ def main():
             n_ok += 1
             state.pop(j["sid"], None)
             freed = "XIC dbs kept"
-            if not KEEP_DBS and not (r.get("built") and not r.get("missing_runs")):
+            if j.get("from_pairs"):
+                freed = "XIC dbs left where they are (a set named in --pairs is never deleted)"
+            elif not KEEP_DBS and not (r.get("built") and not r.get("missing_runs")):
                 freed = "XIC dbs kept (the lane was adopted, or lacks runs of the search)"
             elif not KEEP_DBS:
                 try:
