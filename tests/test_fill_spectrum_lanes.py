@@ -828,3 +828,47 @@ def test_complete_count_reads_the_marker():
     assert X.complete_count(d) is None
     open(os.path.join(d, "COMPLETE.txt"), "w").write("12 files\n999 bytes\n")
     assert X.complete_count(d) == 12
+
+
+def test_xic_pairs_plan_only_named_searches_without_a_lane():
+    import fill_spectronaut_xic_lanes as X
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "pairs.tsv")
+    with open(f, "w") as fh:
+        fh.write("# sid\treport\tfolder\naaaaaaaa-1\t/x/r.tsv\t/x/E_XIC-DBs\nbbbbbbbb-2\t/y/r.tsv\t/y/E_XIC-DBs\n"
+                 "cccccccc-3\t/z/r.tsv\t/z/E_XIC-DBs\ndddddddd-4\t/gone/r.tsv\t/gone/X\n")
+    pairs = X.read_pairs(f)
+    assert pairs["aaaaaaaa-1"] == ("/x/r.tsv", "/x/E_XIC-DBs") and len(pairs) == 4
+    searches = [dict(sid="aaaaaaaa-1", name="Experiment1", output_dir=None, n=5),
+                dict(sid="cccccccc-3", name="Experiment1", output_dir=None, n=5),
+                dict(sid="dddddddd-4", name="E", output_dir=None, n=5)]
+    jobs, skipped = X.plan_pairs(searches, {"cccccccc-3": {"attempts": 3}}, pairs, exists=lambda p: False,
+                                 isfile=lambda p: not p.startswith("/gone"), isdir=lambda p: not p.startswith("/gone"))
+    assert [(j["sid"], j["report"], j["xic_dir"]) for j in jobs] == [("aaaaaaaa-1", "/x/r.tsv", "/x/E_XIC-DBs")]
+    assert jobs[0]["out"].endswith("__aaaaaaaa.full.xic.lance")
+    assert skipped == {"has_a_lane_or_unknown": 1, "parked": 1, "report_or_folder_missing": 1}
+
+
+def test_xic_pairs_file_refuses_a_search_listed_twice_or_a_short_line():
+    import fill_spectronaut_xic_lanes as X
+    d = tempfile.mkdtemp()
+    for body in ("a\t/r\t/x\na\t/r2\t/x2\n", "a\t/r\n"):
+        f = os.path.join(d, "p.tsv")
+        with open(f, "w") as fh:
+            fh.write(body)
+        try:
+            X.read_pairs(f)
+            raise AssertionError("accepted")
+        except ValueError:
+            pass
+
+
+def test_free_xic_dbs_never_touches_a_hand_export_folder():
+    import fill_spectronaut_xic_lanes as X
+    root = tempfile.mkdtemp()
+    d = os.path.join(root, "20250402_Experiment1", "Experiment1_XIC-DBs")
+    os.makedirs(d)
+    for fn in ("a.xic.db", "COMPLETE.txt"):
+        open(os.path.join(d, fn), "w").close()
+    assert X.free_xic_dbs(d, "/l.lance", root=root) == (0, 0.0)
+    assert os.path.exists(os.path.join(d, "a.xic.db"))
