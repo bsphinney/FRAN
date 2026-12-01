@@ -129,7 +129,20 @@ def full_row(fg, traces, run, db, rec, ident, sid, name):
     }
 
 
-def build_full(report, xic_dir, lance_path, sid, name):
+def db_run(fn):
+    """Run name of an XIC db file name."""
+    for suf in (".xic.db", ".sqlite"):
+        if fn.endswith(suf):
+            return fn[: -len(suf)]
+    return fn
+
+
+def runs_without_db(report_runs, db_files):
+    """Report runs (any spelling) that have no XIC db among db_files, normalised and sorted."""
+    return sorted(F.run_set(report_runs) - F.run_set(db_run(os.path.basename(f)) for f in db_files))
+
+
+def build_full(report, xic_dir, lance_path, sid, name, require_all_runs=False):
     """EVERY trace in the XIC dbs -> one Lance dataset, written a chunk at a time. Unlike
     xic_lance.process_one (targets at q <= 0.01 only) nothing is dropped: `identified` marks the
     rows process_one would have kept. Returns dict(n_rows, n_identified, n_traces, dbs, skipped)."""
@@ -149,8 +162,14 @@ def build_full(report, xic_dir, lance_path, sid, name):
                  if not os.path.basename(d).startswith("._"))
     if not dbs:
         raise ValueError(f"no *.xic.db / *.sqlite under {xic_dir}")
+    if require_all_runs:
+        # A set exported by hand has no COMPLETE.txt: nothing says the folder is whole, so it must
+        # hold a db for EVERY run of its own report. Checked before anything is read or written.
+        nodb = runs_without_db(idx, dbs)
+        if nodb:
+            raise RuntimeError(f"{len(nodb)} run(s) of the report have no XIC db (e.g. {nodb[:2]}): an incomplete set")
     schema = full_schema()
-    st = dict(n_rows=0, n_identified=0, n_traces=0, dbs=len(dbs), runs=set())
+    st = dict(n_rows=0, n_identified=0, n_traces=0, dbs=len(dbs), runs=set(), report_runs=F.run_set(idx))
     wrote = [False]
 
     def flush(rows):
@@ -161,11 +180,7 @@ def build_full(report, xic_dir, lance_path, sid, name):
             rows.clear()
 
     for db in dbs:
-        run = os.path.basename(db)
-        for suf in (".xic.db", ".sqlite"):
-            if run.endswith(suf):
-                run = run[: -len(suf)]
-                break
+        run = db_run(os.path.basename(db))
         idx_run = idx.get(run)
         if idx_run is None:
             # Every row of this db would lose its rt, q-value and identified flag. Not a lane.
@@ -219,11 +234,25 @@ def xic_set_for(report, isfile=os.path.isfile):
     return d if isfile(os.path.join(d, XIC_DONE)) else None
 
 
+SEARCH_MARKER = "FRAN_SEARCH.json"       # written by sne_one.py beside an archived report
+
+
+def marker_sid(report):
+    """The search id in FRAN_SEARCH.json beside a report, or None (no marker, or unreadable)."""
+    try:
+        with open(os.path.join(os.path.dirname(report), SEARCH_MARKER)) as fh:
+            v = json.load(fh).get("search_id")
+        return str(v) if v else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def final_path(search_name, sid, root=None):
     return os.path.join(root or XIC_LANCE, f"{F._safe(F._strip_ts(search_name or 'search'))}__{str(sid)[:8]}.full.xic.lance")
 
 
-def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exists=os.path.lexists):
+def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exists=os.path.lexists,
+         marker=marker_sid):
     """searches: dicts sid, name, output_dir, n. Returns (jobs, skipped counts)."""
     jobs, skipped = [], {}
 
@@ -235,14 +264,62 @@ def plan(searches, state, find_reports=F.find_reports, has_set=xic_set_for, exis
         if st.get("attempts", 0) >= MAX_ATTEMPTS:
             skip("parked"); continue
         names = F.candidate_names(s["name"], None, s["output_dir"], None)
-        pair = next(((r, has_set(r)) for r in find_reports(names, s["output_dir"]) if has_set(r)), None)
-        if not pair:
+        sets = [(r, has_set(r)) for r in find_reports(names, s["output_dir"]) if has_set(r)]
+        if not sets:
             skip("no_xic_dbs_on_flinders"); continue
+        # Reports are found by NAME. A marker beside one that names ANOTHER search rules that folder
+        # out; the next folder of the same name may still be this search's.
+        pair = next((p for p in sets if marker(p[0]) in (None, str(s["sid"]))), None)
+        if not pair:
+            skip("folder_belongs_to_another_search"); continue
         out = final_path(s["name"], s["sid"])
         # A dataset only reaches its final path by rename AFTER a complete write, so one found there
         # without a registry row is whole: adopt it (re-read, register), never rewrite it.
         jobs.append(dict(sid=s["sid"], name=s["name"], n=s["n"], report=pair[0], xic_dir=pair[1], out=out,
                          adopt=bool(exists(out))))
+    return jobs, skipped
+
+
+def read_pairs(path):
+    """--pairs file: one `search id <TAB> report <TAB> XIC-db folder` per line (# = comment). For XIC
+    sets a person exported from Spectronaut long ago, which sit in the customer's own export folder
+    on Flinders and not under the report archive. Those folders are read and never changed."""
+    out = {}
+    with open(path) as fh:
+        for n, ln in enumerate(fh, 1):
+            ln = ln.rstrip("\n")
+            if not ln.strip() or ln.startswith("#"):
+                continue
+            f = ln.split("\t")
+            if len(f) != 3 or not all(x.strip() for x in f):
+                raise ValueError(f"{path} line {n}: expected 3 tab-separated fields")
+            sid = f[0].strip()
+            if sid in out:
+                raise ValueError(f"{path} line {n}: search {sid} is listed twice")
+            out[sid] = (f[1].strip(), f[2].strip())
+    return out
+
+
+def plan_pairs(searches, state, pairs, exists=os.path.lexists, isfile=os.path.isfile, isdir=os.path.isdir):
+    """Like plan(), for the searches named in a --pairs file. A search not in `searches` already has
+    a lane (or is not a Spectronaut search with precursors): it is skipped, never rewritten."""
+    jobs, skipped = [], {}
+
+    def skip(why):
+        skipped[why] = skipped.get(why, 0) + 1
+
+    by = {s["sid"]: s for s in searches}
+    for sid, (report, xic_dir) in pairs.items():
+        s = by.get(sid)
+        if s is None:
+            skip("has_a_lane_or_unknown"); continue
+        if state.get(sid, {}).get("attempts", 0) >= MAX_ATTEMPTS:
+            skip("parked"); continue
+        if not isfile(report) or not isdir(xic_dir):
+            skip("report_or_folder_missing"); continue
+        out = final_path(s["name"], sid)
+        jobs.append(dict(sid=sid, name=s["name"], n=s["n"], report=report, xic_dir=xic_dir, out=out,
+                         adopt=bool(exists(out)), from_pairs=True))
     return jobs, skipped
 
 
@@ -264,9 +341,9 @@ def child(spec, jid):
             # A requeue keeps the job id: a half-written dataset from before the preemption is here.
             shutil.rmtree(inc, ignore_errors=True)
             os.makedirs(inc, exist_ok=True)
-            want = complete_count(xic_dir)
+            want = None if j.get("from_pairs") else complete_count(xic_dir)
             lpath = os.path.join(inc, os.path.basename(out))
-            st = build_full(report, xic_dir, lpath, sid, name)
+            st = build_full(report, xic_dir, lpath, sid, name, require_all_runs=bool(j.get("from_pairs")))
             if not st["n_identified"]:
                 raise RuntimeError(f"none of {st['n_rows']:,} precursors in the XIC dbs is identified in the "
                                    f"report: the wrong report for these dbs?")
@@ -374,6 +451,9 @@ def main():
     ap.add_argument("--budget-hours", type=float, default=0,
                     help="start no new lane after this many hours (0 = no limit)")
     ap.add_argument("--child", metavar="SPECFILE", help=argparse.SUPPRESS)
+    ap.add_argument("--pairs", metavar="FILE",
+                    help="build ONLY the searches listed here (search id, report, XIC-db folder; tab-separated) "
+                         "instead of looking in the report archive")
     a = ap.parse_args()
     jid = os.environ.get("SLURM_JOB_ID", f"local{os.getpid()}")
     if a.child:
@@ -382,7 +462,7 @@ def main():
     db = F.Db(F._connect)
     searches = db.run(gather)
     state = load_state()
-    jobs, skipped = plan(searches, state)
+    jobs, skipped = plan_pairs(searches, state, read_pairs(a.pairs)) if a.pairs else plan(searches, state)
     todo = jobs[:a.max] if a.max else jobs
     print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "job": jid, "apply": a.apply,
                       "spectronaut_without_xic_lane": len(searches), "writable": len(jobs),
@@ -422,7 +502,9 @@ def main():
             n_ok += 1
             state.pop(j["sid"], None)
             freed = "XIC dbs kept"
-            if not KEEP_DBS and not (r.get("built") and not r.get("missing_runs")):
+            if j.get("from_pairs"):
+                freed = "XIC dbs left where they are (a set named in --pairs is never deleted)"
+            elif not KEEP_DBS and not (r.get("built") and not r.get("missing_runs")):
                 freed = "XIC dbs kept (the lane was adopted, or lacks runs of the search)"
             elif not KEEP_DBS:
                 try:

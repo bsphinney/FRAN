@@ -828,3 +828,87 @@ def test_complete_count_reads_the_marker():
     assert X.complete_count(d) is None
     open(os.path.join(d, "COMPLETE.txt"), "w").write("12 files\n999 bytes\n")
     assert X.complete_count(d) == 12
+
+
+def test_xic_pairs_plan_only_named_searches_without_a_lane():
+    import fill_spectronaut_xic_lanes as X
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "pairs.tsv")
+    with open(f, "w") as fh:
+        fh.write("# sid\treport\tfolder\naaaaaaaa-1\t/x/r.tsv\t/x/E_XIC-DBs\nbbbbbbbb-2\t/y/r.tsv\t/y/E_XIC-DBs\n"
+                 "cccccccc-3\t/z/r.tsv\t/z/E_XIC-DBs\ndddddddd-4\t/gone/r.tsv\t/gone/X\n")
+    pairs = X.read_pairs(f)
+    assert pairs["aaaaaaaa-1"] == ("/x/r.tsv", "/x/E_XIC-DBs") and len(pairs) == 4
+    searches = [dict(sid="aaaaaaaa-1", name="Experiment1", output_dir=None, n=5),
+                dict(sid="cccccccc-3", name="Experiment1", output_dir=None, n=5),
+                dict(sid="dddddddd-4", name="E", output_dir=None, n=5)]
+    jobs, skipped = X.plan_pairs(searches, {"cccccccc-3": {"attempts": 3}}, pairs, exists=lambda p: False,
+                                 isfile=lambda p: not p.startswith("/gone"), isdir=lambda p: not p.startswith("/gone"))
+    assert [(j["sid"], j["report"], j["xic_dir"]) for j in jobs] == [("aaaaaaaa-1", "/x/r.tsv", "/x/E_XIC-DBs")]
+    assert jobs[0]["out"].endswith("__aaaaaaaa.full.xic.lance") and jobs[0]["from_pairs"] is True
+    assert skipped == {"has_a_lane_or_unknown": 1, "parked": 1, "report_or_folder_missing": 1}
+
+
+def test_xic_pairs_file_refuses_a_search_listed_twice_or_a_short_line():
+    import fill_spectronaut_xic_lanes as X
+    d = tempfile.mkdtemp()
+    for body in ("a\t/r\t/x\na\t/r2\t/x2\n", "a\t/r\n"):
+        f = os.path.join(d, "p.tsv")
+        with open(f, "w") as fh:
+            fh.write(body)
+        try:
+            X.read_pairs(f)
+            raise AssertionError("accepted")
+        except ValueError:
+            pass
+
+
+def test_free_xic_dbs_never_touches_a_hand_export_folder():
+    import fill_spectronaut_xic_lanes as X
+    root = tempfile.mkdtemp()
+    d = os.path.join(root, "20250402_Experiment1", "Experiment1_XIC-DBs")
+    os.makedirs(d)
+    for fn in ("a.xic.db", "COMPLETE.txt"):
+        open(os.path.join(d, fn), "w").close()
+    assert X.free_xic_dbs(d, "/l.lance", root=root) == (0, 0.0)
+    assert os.path.exists(os.path.join(d, "a.xic.db"))
+
+
+def test_xic_plan_skips_a_folder_whose_marker_names_another_search():
+    import fill_spectronaut_xic_lanes as X
+    searches = [dict(sid="aaaaaaaa-1", name="Experiment1", output_dir=None, n=5),
+                dict(sid="bbbbbbbb-2", name="Experiment1", output_dir=None, n=5)]
+    jobs, skipped = X.plan(searches, {}, find_reports=lambda names, od: ["/r/Experiment1/x/rep.tsv"],
+                           has_set=lambda r: "/r/Experiment1/x/xic_dbs", exists=lambda p: False,
+                           marker=lambda r: "bbbbbbbb-2")
+    assert [j["sid"] for j in jobs] == ["bbbbbbbb-2"]
+    assert skipped == {"folder_belongs_to_another_search": 1}
+    assert not jobs[0].get("from_pairs")
+
+
+def test_xic_plan_takes_the_next_folder_when_the_first_is_marked_for_another_search():
+    import fill_spectronaut_xic_lanes as X
+    reps = ["/r/Experiment1/b/rep.tsv", "/r/Experiment1/a/rep.tsv"]
+    jobs, skipped = X.plan([dict(sid="aaaaaaaa-1", name="Experiment1", output_dir=None, n=5)], {},
+                           find_reports=lambda names, od: reps, has_set=lambda r: os.path.dirname(r) + "/xic_dbs",
+                           exists=lambda p: False, marker=lambda r: "zzzzzzzz-9" if "/b/" in r else None)
+    assert [(j["report"], j["xic_dir"]) for j in jobs] == [("/r/Experiment1/a/rep.tsv", "/r/Experiment1/a/xic_dbs")]
+    assert skipped == {}
+
+
+def test_runs_without_db_compares_normalised_names():
+    import fill_spectronaut_xic_lanes as X
+    dbs = ["/x/E_XIC-DBs/Run_A.xic.db", "/x/E_XIC-DBs/run_b.sqlite"]
+    assert X.runs_without_db(["Run_A.d", "RUN_B", "Run_C.raw"], dbs) == ["run_c"]
+    assert X.runs_without_db(["Run_A", "Run_B.d"], dbs) == []
+    assert X.db_run("Run_A.xic.db") == "Run_A"
+
+
+def test_marker_sid_reads_the_file_and_tolerates_none():
+    import fill_spectronaut_xic_lanes as X
+    d = tempfile.mkdtemp()
+    rep = os.path.join(d, "r.tsv")
+    assert X.marker_sid(rep) is None
+    with open(os.path.join(d, "FRAN_SEARCH.json"), "w") as fh:
+        json.dump({"search_id": "abc"}, fh)
+    assert X.marker_sid(rep) == "abc"
