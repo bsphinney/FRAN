@@ -28,22 +28,41 @@ from .observed_spectrum import _clean_seq, _dataset
 
 _CONTAINER = os.environ.get("FRAN_XIC_CONTAINER", "xic")
 _TOP_N = 6
-_ION = re.compile(r"^([abcxyz])(\d+)(?:-([A-Za-z0-9]+))?\^(\d+)$")
-_CAM = re.compile(r"\(UniMod:4\)|\[UNIMOD:4\]|\[\+57\.0\d*\]|\(Carbamidomethyl[^)]*\)")
+_ION = re.compile(r"^([abcxyz])(\d+)(?:-([A-Za-z0-9]+))?\^(\d+)$")          # DIA-NN: y7^1, b4-H2O^1
+_ION_SN = re.compile(r"^([abcxyz])(\d+)(\++)(?: -([A-Za-z0-9]+))?$")          # Spectronaut: y7+, y10++, b3+ -H2O
+_CAM = re.compile(r"\(UniMod:4\)|\[UNIMOD:4\]|\[\+57\.0\d*\]|\(Carbamidomethyl[^)]*\)"
+                  r"|\[Carbamidomethyl \(C\)\]")
+_SN_MS1 = "mono-isotopic"                # Spectronaut's MS1 traces are mono-isotopic, M+1, M+2, ...
+_DIANN_LANE, _SN_LANE = ".diann.xic.lance", ".full.xic.lance"
+
+
+def _parse_ion(label: str):
+    """(type, series, neutral loss or None, charge) for a fragment trace label of either engine, or
+    None for anything that is not a fragment ion (DIA-NN's 'index' pseudo-trace, an MS1 isotope)."""
+    m = _ION.match(label or "")
+    if m:
+        return m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
+    m = _ION_SN.match(label or "")
+    if m:
+        return m.group(1), int(m.group(2)), m.group(4), len(m.group(3))
+    return None
 
 
 _LANE_CACHE: dict = {"at": 0.0, "rows": {}}
 
 
 def _lane_map() -> dict:
-    """search_id -> blob basename for every DIA-NN XIC lane (~1k rows), cached 10 min. Spectronaut
-    lanes are left out: their trace labels follow another convention, and the two that exist (the
-    dog set) are already in the curated table."""
+    """search_id -> blob basename for every XIC lane the panel can read, cached 10 min: DIA-NN lanes
+    (.diann.xic.lance) and Spectronaut full lanes (.full.xic.lance, which also hold traces of
+    precursors the search did NOT identify; lane_xic serves only the identified rows). The two
+    old-format Spectronaut lanes (the dog set) stay out: they are in the curated table. When a
+    search has both kinds, the DIA-NN lane wins, as before."""
     import time
     if time.time() - _LANE_CACHE["at"] > 600:
         rows = db.query(
             """SELECT search_id::text AS sid, lance_path FROM delimp_xic_lane
-                WHERE lance_path LIKE '%%.diann.xic.lance'""",
+                WHERE lance_path LIKE '%%.diann.xic.lance' OR lance_path LIKE '%%.full.xic.lance'
+                ORDER BY (lance_path LIKE '%%.diann.xic.lance')""",
             tables=["delimp_xic_lane"], timeout_ms=5000) or []
         _LANE_CACHE.update(at=time.time(), rows={r["sid"]: os.path.basename(str(r["lance_path"]).rstrip("/"))
                                                  for r in rows})
@@ -109,13 +128,14 @@ def _precursor(seq: str, r: dict, n_runs: int, engine: str | None) -> dict:
     for k, lab in enumerate(labels):
         lv = levels[k] if k < len(levels) else None
         if lab == "ms1" or lv == 1:
-            if not ms1:
+            # one MS1 trace: DIA-NN's 'ms1', or Spectronaut's mono-isotopic peak (never M+1, M+2...)
+            if lab in ("ms1", _SN_MS1) or (not ms1 and _SN_MS1 not in labels):
                 ms1 = _trace(k)
             continue
-        m = _ION.match(lab or "")
-        if not m:                       # e.g. DIA-NN's 'index' pseudo-trace: not an ion
+        ion = _parse_ion(lab)
+        if not ion:                     # e.g. DIA-NN's 'index' pseudo-trace: not an ion
             continue
-        typ, series, loss, z = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
+        typ, series, loss, z = ion
         tr = _trace(k)
         frags.append({"label": lab, "ion": f"{typ}{series}" + (f"-{loss}" if loss else ""),
                       "charge": z, "rel_intensity": None,
@@ -150,6 +170,9 @@ def lane_xic(stripped_seq: str) -> dict:
             "trace_label", "trace_ms_level", "trace_rt", "trace_intensity"]
     for basename in _lanes(seq):
         flt = f"stripped_seq = '{seq}' AND is_decoy = false"   # seq is [A-Z] only -> injection-safe
+        full = basename.endswith(_SN_LANE)
+        if full:                        # a full lane also holds what the search did not identify
+            flt += " AND identified = true"
         rows = _dataset(basename, _CONTAINER).scanner(columns=cols, filter=flt).to_table().to_pylist()
         if not rows:
             continue
@@ -162,7 +185,7 @@ def lane_xic(stripped_seq: str) -> dict:
             # prefer a carbamidomethyl-only form (its fragment m/z can be computed), then confidence
             best = min(cand, key=lambda r: (not _only_cam(r.get("modified_seq"), seq),
                                             r.get("q_value") if r.get("q_value") is not None else 1.0))
-            engine = "DIA-NN"                     # _lane_map() serves DIA-NN lanes only
+            engine = "Spectronaut" if full else "DIA-NN"
             precs.append(_precursor(seq, best, len(cand), engine))
         return {"available": True, "stripped_seq": seq, "source": "lane", "trace_basis": "single_run",
                 "rt_axis": "RT − apex (min)", "charge_distribution": _charge_distribution(seq),
