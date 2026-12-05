@@ -127,3 +127,9 @@ def test_apply_refuses_without_the_checks():
     with pytest.raises(SystemExit):
         sys.argv = ["x", "--run-dir", "/nope", "--apply", "--no-link-check"]
         H.main()
+
+
+def test_xicdbid_is_read_exactly_not_through_a_float(tmp_path):
+    big = 9007199254740993                                   # 2**53 + 1: a float rounds it
+    run = _run(tmp_path, rows=[("runA", big, "0.001")], dbs={"runA": [big]})
+    assert H.check(H.discover(str(run)))[0] == []

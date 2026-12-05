@@ -169,9 +169,12 @@ def report_ids(report, chunk=64 << 20):
             if run is None or not i:
                 continue
             try:
-                i = int(float(i))
+                i = int(i)                         # exact: ids are 64-bit, a float would round them
             except ValueError:
-                continue
+                try:
+                    i = int(float(i))
+                except ValueError:
+                    continue
             a, ident = per.setdefault(run, (set(), set()))
             a.add(i)
             try:
@@ -221,6 +224,7 @@ def known_in_fran(conn, sne, raw_basenames):
                             WHERE rf.raw_basename = ANY(%s) AND s.output_dir <> %s
                             GROUP BY 1,2,3,4,6 ORDER BY 5 DESC LIMIT 20""", (list(raw_basenames), sne))
             others = cur.fetchall()
+    conn.commit()        # never sit idle in a transaction: it blocks corpus_ingest's own DDL
     return mine, others
 
 
@@ -342,25 +346,46 @@ def apply(d, a, conn, log):
         cmd += ["--taxon", str(a.taxon)]
     if a.allow_duplicate:
         cmd += ["--allow-duplicate"]
-    rc, el, out = run_step(cmd, os.path.join(logs, "corpus_ingest.log"))
-    print(f"step 1 corpus_ingest rc={rc} in {el}s", flush=True)
-    if "DUPLICATE of an already-ingested search" in out:
-        print("  corpus_ingest refused: FRAN holds a search with the same raw files and precursor count. "
-              "Nothing written. Re-run with --allow-duplicate only if this is a deliberate second search.")
-        return 3
-    if rc != 0:
-        print("  FAILED, see fran_ingest_logs/corpus_ingest.log; nothing archived"); return 2
+    conn.close()                              # not held open across an ingest that can run for hours
+    if a.resume:
+        print("step 1 skipped (--resume): using the search FRAN already holds under this .sne", flush=True)
+    else:
+        rc, el, out = run_step(cmd, os.path.join(logs, "corpus_ingest.log"))
+        print(f"step 1 corpus_ingest rc={rc} in {el}s", flush=True)
+        if "DUPLICATE of an already-ingested search" in out:
+            print("  corpus_ingest refused: FRAN holds a search with the same raw files and precursor count. "
+                  "Nothing written. Re-run with --allow-duplicate only if this is a deliberate second search.")
+            return 3
+        if rc != 0:
+            print("  FAILED, see fran_ingest_logs/corpus_ingest.log; nothing archived"); return 2
+    from fran_queue import _conn
+    conn = _conn()
     with conn.cursor() as cur:
         cur.execute("SELECT id::text, n_precursors_total FROM delimp_searches WHERE output_dir=%s", (d["sne"],))
         row = cur.fetchone()
-    if not row:
-        print("  no search row under this .sne after ingest; stopping before the archive"); return 2
+    conn.commit()
+    if not row or not row[1]:
+        print("  no search row with precursors under this .sne; stopping before the archive"); return 2
     sid, nprec = row
     print(f"  search_id={sid} n_precursors={nprec}", flush=True)
 
-    record_params(conn, sid, search_params(d, log), log["ended"])
-    print("step 2 settings, command line, timings and completed_at recorded (where they were NULL)", flush=True)
+    try:                                      # extra information: never fail an ingest on it
+        record_params(conn, sid, search_params(d, log), log["ended"])
+        print("step 2 settings, command line, timings and completed_at recorded (where they were NULL)", flush=True)
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"step 2 NOT recorded: {str(e)[:200]}", flush=True)
 
+    try:
+        return archive_and_lane(d, a, conn, S, SF, sid, nprec, py, logs)
+    except Exception as e:  # noqa: BLE001
+        print(f"FAILED after the ingest: {type(e).__name__}: {str(e)[:300]}\n"
+              f"The search is in FRAN (id {sid}); re-run with --apply --resume to finish the archive and "
+              f"the lane without ingesting again.", flush=True)
+        return 5
+
+
+def archive_and_lane(d, a, conn, S, SF, sid, nprec, py, logs):
     dest = S.copy_report_to_flinders(d["report"], d["sne"], REPORTS_ROOT)
     for key in ("settings", "analysis_log"):            # the search's own, not the re-export's
         p = d[key]
@@ -375,8 +400,12 @@ def apply(d, a, conn, log):
     fp = None
     try:
         fp = SF.fingerprint(dest)
-        SF.store(conn, sid, fp, dest); conn.commit()
+        stored = SF.store(conn, sid, fp, dest); conn.commit()
+        if not stored:
+            fp = None
+            print("  fingerprint not stored (no fingerprint table)")
     except Exception as e:                               # never fail an ingest on the fingerprint
+        conn.rollback(); fp = None
         print(f"  fingerprint not stored: {e}")
     S.write_search_marker(dest, sid, d["sne"], nprec, fp)
     print("step 4 FRAN_SEARCH.json written" + (", fingerprint stored" if fp else ""), flush=True)
@@ -387,6 +416,7 @@ def apply(d, a, conn, log):
         fh.write(f"{sid}\t{dest}\t{os.path.join(os.path.dirname(dest), S.XIC_SUBDIR)}\n")
     rc, el, out = run_step([py, "-u", os.path.join(HERE, "fill_spectronaut_xic_lanes.py"), "--apply",
                             "--pairs", fh.name], os.path.join(logs, "xic_lane.log"))
+    os.unlink(fh.name)
     ok = rc == 0 and '"registered": 1' in out
     print(f"step 5 chromatogram lane rc={rc} in {el}s: {'registered' if ok else 'NOT registered, see xic_lane.log'}")
     print("the spectrum lane is built by the nightly fill_spectrum_lanes job from the archived report")
@@ -403,6 +433,9 @@ def main():
     ap.add_argument("--apply", action="store_true", help="write to FRAN and the archive (default: check only)")
     ap.add_argument("--allow-duplicate", action="store_true",
                     help="a deliberate second search of runs FRAN already holds with the same counts")
+    ap.add_argument("--resume", action="store_true",
+                    help="with --apply: the search is already in FRAN under this .sne; skip the ingest "
+                         "and finish the archive, marker and lane")
     ap.add_argument("--no-xic-lane", action="store_true")
     ap.add_argument("--no-link-check", action="store_true", help="skip the report-to-XIC check (not with --apply)")
     ap.add_argument("--no-db", action="store_true", help="check the files only, without asking FRAN")
@@ -432,6 +465,8 @@ def main():
             print("PROBLEM: " + p)
     if problems:
         print(f"{len(problems)} problem(s): not ingestable as it stands"); return 1
+    if a.resume and not (facts.get("already_ingested") or [None, 0])[1]:
+        print("--resume: FRAN holds no search with precursors under this .sne"); return 1
     if not a.apply:
         print("checks passed. Dry run: nothing written. --apply ingests, archives and builds the chromatogram lane.")
         return 0
