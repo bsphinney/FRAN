@@ -202,7 +202,21 @@ def build_full(report, xic_dir, lance_path, sid, name, require_all_runs=False):
             raise RuntimeError(f"unreadable XIC db {os.path.basename(db)}: {str(e)[:120]}")
     if not wrote[0]:
         raise RuntimeError("the XIC dbs hold no traces")
+    index_by_peptide(lance_path)
     return st
+
+
+def index_by_peptide(lance_path):
+    """A full lane is ~1M rows per search and the site asks it for ONE peptide: without an index
+    every lookup scans the file (15 s on the bat Plate 8 lane; 1-5 s with it, 0.01 s for a peptide
+    that is absent; 2.4 s to build, 5 MB). Never fatal: an unindexed lane is slow, not wrong."""
+    import lance
+    try:
+        lance.dataset(lance_path).create_scalar_index("stripped_seq", index_type="BTREE", replace=True)
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"  WARNING: peptide index not built for {os.path.basename(lance_path)}: {str(e)[:120]}", flush=True)
+        return False
 
 
 def describe(lance_path, sid):
