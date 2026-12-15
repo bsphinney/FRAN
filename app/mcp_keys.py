@@ -86,6 +86,12 @@ def email_for_key(presented_key: str | None) -> str | None:
 # layer (MCP tools, and a higher REST rate limit). Their key never opens a confidential tool and
 # never reveals a real file or search name. Same derivation, same secret: removing an email from
 # the list revokes that key; rotating FRAN_MCP_KEY_SECRET revokes every key.
+#
+# REPLACING ONE PERSON'S KEY. A key is derived from the list entry, so removing an email and adding
+# it back gives the SAME key. To issue a NEW key to the same person (theirs leaked, say), change the
+# entry itself by adding a generation suffix: "alice@example.org" -> "alice@example.org/2". The old
+# key stops working, the new entry derives a different key, and nobody else's key changes. Works in
+# both lists. Rotating FRAN_MCP_KEY_SECRET stays the reset-everything option.
 def _api_users() -> list[str]:
     return [u.strip().lower() for u in os.environ.get("FRAN_API_USERS", "").split(",") if u.strip()]
 

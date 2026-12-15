@@ -73,6 +73,18 @@ with TestClient(main.app) as c:
     check(mcp("/mcp/", APPROVED).status_code == 403, "removing an email from FRAN_API_USERS revokes its key")
     os.environ["FRAN_API_USERS"] = "approved@example.org, second@example.org"
 
+    # replacing ONE person's key: a generation suffix on the entry gives a new key, kills the old one,
+    # and leaves everyone else's alone
+    os.environ["FRAN_API_USERS"] = "approved@example.org/2, second@example.org"
+    NEW = mcp_keys.derive_key("approved@example.org/2")
+    check(NEW != APPROVED and mcp("/mcp/", NEW).status_code == 200, "entry with /2 suffix: a new key that works")
+    check(mcp("/mcp/", APPROVED).status_code == 403, "entry with /2 suffix: the old key is dead")
+    check(mcp("/mcp/", mcp_keys.derive_key("second@example.org")).status_code == 200,
+          "entry with /2 suffix: other people's keys are untouched")
+    r = c.get("/api/internal/access-keys", params={"email": "approved@example.org/2"})
+    check(r.status_code == 404, "access-keys still refuses a non-staff caller for a suffixed entry")
+    os.environ["FRAN_API_USERS"] = "approved@example.org, second@example.org"
+
     os.environ["FRAN_MCP_OPEN"] = "1"
     check(mcp("/mcp/").status_code == 200, "FRAN_MCP_OPEN=1 turns the gate off")
     os.environ.pop("FRAN_MCP_OPEN")
