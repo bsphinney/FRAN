@@ -84,6 +84,13 @@ def _require_internal() -> dict | None:
     return None
 
 
+def _public_safe(obj: Any) -> Any:
+    """For the PUBLIC tools re-exposed on this server: JSON-safe + redacted exactly as the REST API
+    redacts. Real filenames and search names are shown only to an allow-listed caller; a caller with
+    no principal, or one that is not allow-listed, gets the hashed labels."""
+    return privacy.redact(_safe(obj), bool(get_auth().get("authorized")))
+
+
 def _reveal_safe(obj: Any) -> Any:
     """JSON-safe + apply the SAME privacy policy the REST `ok()` applies. For an authorized internal
     caller privacy.get_reveal() is True (set by _require_internal), so real names pass through — matching
@@ -120,7 +127,7 @@ def corpus_overview() -> dict[str, Any]:
     """High-level snapshot of the whole corpus: counts of searches, raw files, identified organisms,
     precursors, proteins, distinct peptides and distinct protein groups (some exact, some fast planner
     estimates flagged by the "estimated" key). Good first call to size up the corpus. PUBLIC."""
-    return _safe(queries.overview_counts())
+    return _public_safe(queries.overview_counts())
 
 
 @mcp.tool()
@@ -136,7 +143,7 @@ def search_proteins(q: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
     if len((q or "").strip()) < 2:
         return {"rows": [], "total": 0, "limit": limit, "offset": offset,
                 "error": "Query must be at least 2 characters."}
-    return _safe(queries.search_proteins(q, limit, offset))
+    return _public_safe(queries.search_proteins(q, limit, offset))
 
 
 @mcp.tool()
@@ -153,7 +160,7 @@ def search_peptides(q: str, exact: bool = False, limit: int = 50, offset: int = 
     if len((q or "").strip()) < 2:
         return {"rows": [], "total": 0, "limit": limit, "offset": offset,
                 "error": "Query must be at least 2 characters."}
-    return _safe(queries.search_peptides(q, exact, limit, offset))
+    return _public_safe(queries.search_peptides(q, exact, limit, offset))
 
 
 @mcp.tool()
@@ -164,7 +171,7 @@ def protein_detail(protein_group: str) -> dict[str, Any]:
     Args:
         protein_group: the protein_group identifier to look up.
     """
-    return _safe(queries.protein_detail(protein_group))
+    return _public_safe(queries.protein_detail(protein_group))
 
 
 @mcp.tool()
@@ -175,7 +182,7 @@ def peptide_detail(stripped_seq: str) -> dict[str, Any]:
     Args:
         stripped_seq: the unmodified amino-acid sequence (case-insensitive).
     """
-    return _safe(queries.peptide_detail(stripped_seq))
+    return _public_safe(queries.peptide_detail(stripped_seq))
 
 
 @mcp.tool()
@@ -202,7 +209,7 @@ def peptide_observed_spectrum(stripped_seq: str, charge: int | None = None) -> d
                 "detail": "Too many spectrum requests. This endpoint is deliberately not a bulk-download "
                           "path; contact bsphinney@ucdavis.edu for an export."}
     z = max(1, min(charge, 6)) if charge else None
-    return _safe({"observed": obs.observed_spectrum(stripped_seq, z)})
+    return _public_safe({"observed": obs.observed_spectrum(stripped_seq, z)})
 
 
 @mcp.tool()
@@ -213,7 +220,7 @@ def gene_detail(gene: str) -> dict[str, Any]:
     Args:
         gene: the gene symbol to look up.
     """
-    return _safe(queries.gene_detail(gene))
+    return _public_safe(queries.gene_detail(gene))
 
 
 @mcp.tool()
@@ -225,7 +232,7 @@ def list_searches(limit: int = 50, offset: int = 0) -> dict[str, Any]:
         limit: max rows (capped at 200).
         offset: pagination offset.
     """
-    return _safe(queries.list_searches(limit, offset))
+    return _public_safe(queries.list_searches(limit, offset))
 
 
 # ===========================================================================

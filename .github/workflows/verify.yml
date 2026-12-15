@@ -69,6 +69,11 @@ jobs:
       - name: Auth tier resolution (app/auth.py)
         run: python tests/test_auth_tiers.py
 
+      # The public MCP tools must redact search names and raw paths exactly as the REST API does.
+      # Stubbed queries: no DB credential, no network.
+      - name: MCP output redaction (app/mcp_server.py, app/mcp_server_auth.py)
+        run: python tests/test_mcp_redaction.py
+
       - name: Ruff full lint (advisory -- 13 pre-existing cosmetic findings)
         continue-on-error: true
         run: ruff check app/ --no-cache --output-format github
