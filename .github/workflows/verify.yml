@@ -74,6 +74,11 @@ jobs:
       - name: MCP output redaction (app/mcp_server.py, app/mcp_server_auth.py)
         run: python tests/test_mcp_redaction.py
 
+      # Programmatic access is by approval: the MCP key gate, staff vs approved keys, revocation,
+      # and the per-address /api rate limit. No DB credential, no network.
+      - name: Access gate and rate limit (app/main.py, app/mcp_keys.py)
+        run: python tests/test_access_gate.py
+
       - name: Ruff full lint (advisory -- 13 pre-existing cosmetic findings)
         continue-on-error: true
         run: ruff check app/ --no-cache --output-format github

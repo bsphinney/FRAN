@@ -23,6 +23,28 @@ def client_ip(request) -> str:
     return request.client.host if request.client else "?"
 
 
+def edge_ip(request) -> str:
+    """The client address as the PLATFORM saw it. Azure App Service APPENDS the real peer to
+    X-Forwarded-For, so the LAST hop is the one a caller cannot forge; the first hop is whatever the
+    caller sent. Use this (not client_ip) wherever the limit is a control and not a courtesy."""
+    # getlist + join: a caller can send a SECOND X-Forwarded-For header, and .get() returns the first.
+    hops = [h.strip() for h in ",".join(request.headers.getlist("x-forwarded-for")).split(",") if h.strip()]
+    if hops:
+        return _strip_port(hops[-1])
+    return request.client.host if request.client else "?"
+
+
+_V4_PORT = re.compile(r"^(\d+\.\d+\.\d+\.\d+):\d+$")
+_V6_PORT = re.compile(r"^\[([0-9A-Fa-f:.]+)\](?::\d+)?$")
+
+
+def _strip_port(hop: str) -> str:
+    """"1.2.3.4:5678" -> "1.2.3.4"; "[2001:db8::1]:5678" -> "2001:db8::1"; anything else unchanged,
+    so the last group of a bare IPv6 address is never mistaken for a port."""
+    m = _V4_PORT.match(hop) or _V6_PORT.match(hop)
+    return m.group(1) if m else hop
+
+
 _lock = threading.Lock()
 _hits: dict[str, deque] = defaultdict(deque)
 _last_gc = [0.0]
