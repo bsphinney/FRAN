@@ -86,7 +86,7 @@ with TestClient(main.app) as c:
         h = {"X-Forwarded-For": xff}
         if key:
             h["X-FRAN-Key"] = key
-        return c.get("/api/me", headers=h).status_code
+        return c.get("/api/overview", headers=h).status_code
 
     codes = [hit("203.0.113.9:4444") for _ in range(7)]
     check(codes[:5] == [200] * 5 and codes[5:] == [429, 429], f"anonymous: 5 allowed then 429 (got {codes})")
@@ -95,10 +95,20 @@ with TestClient(main.app) as c:
           "a forged first hop in X-Forwarded-For does not buy a fresh allowance")
     kc = [hit("203.0.113.9:4444", APPROVED) for _ in range(11)]
     check(kc[:9] == [200] * 9 and kc[9:] == [429, 429], f"approved key: its own, higher limit (got {kc})")
-    r = c.get("/api/me", headers={"X-Forwarded-For": "203.0.113.9:1"})
+    r = c.get("/api/overview", headers={"X-Forwarded-For": "203.0.113.9:1"})
     check(r.status_code == 429 and r.headers.get("retry-after") == "60", "429 carries Retry-After")
     check(c.get("/health", headers={"X-Forwarded-For": "203.0.113.9:1"}).status_code == 200,
           "only /api/* is rate-limited")
+    for poll in ("/api/health", "/api/counts", "/api/me"):
+        check(c.get(poll, headers={"X-Forwarded-For": "203.0.113.9:1"}).status_code != 429,
+              f"{poll} (polled by every open tab) is not counted")
+    # two X-Forwarded-For headers: the caller's own first, the platform's last
+    r = c.get("/api/overview", headers=[("X-Forwarded-For", "10.1.1.1"), ("X-Forwarded-For", "203.0.113.9:7")])
+    check(r.status_code == 429, "a second X-Forwarded-For header does not buy a fresh allowance")
+    from app import ratelimit as _rl
+    check(_rl._strip_port("1.2.3.4:5678") == "1.2.3.4" and _rl._strip_port("[2001:db8::1]:5678") == "2001:db8::1"
+          and _rl._strip_port("2001:db8::1") == "2001:db8::1" and _rl._strip_port("2001:db8::6") == "2001:db8::6",
+          "port stripping: IPv4:port and [IPv6]:port only; a bare IPv6 address is left whole")
 
     r = c.get("/api/internal/access-keys", headers={"X-Forwarded-For": "192.0.2.50:1"})
     check(r.status_code == 404, f"/api/internal/access-keys refuses a non-staff caller (got {r.status_code})")

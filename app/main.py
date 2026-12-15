@@ -310,16 +310,21 @@ async def _auth_mw(request: Request, call_next):
     return await call_next(request)
 
 
-# Requests per minute to /api/* from one address with no key, and from one approved key. A page of
-# the site makes a handful of /api calls, so the anonymous limit is far above ordinary browsing and
-# well below a scraper's loop. Core staff (full tier) are not limited.
-_API_RATE_ANON = int(os.environ.get("FRAN_API_RATE", "240"))
+# Requests per minute to /api/* from one address with no key, and from one approved key. Core staff
+# (full tier) are not limited. The anonymous figure is sized for a CLASSROOM behind one address: a
+# page view fires roughly 3-15 /api calls, so 30 people clicking together stay under 600, while a
+# scraper's tight loop does not. The calls every open tab makes on a timer are not counted at all.
+_API_RATE_ANON = int(os.environ.get("FRAN_API_RATE", "600"))
 _API_RATE_KEY = int(os.environ.get("FRAN_API_KEY_RATE", "1200"))
+# Polled by every open tab (health 15 s, counts 30 s) or fired on every page load (me). Cheap, and
+# counting them would let thirty idle tabs in one room use up the allowance without a single click.
+_API_RATE_EXEMPT = {"/api/health", "/api/counts", "/api/me"}
 
 
 def _api_rate_check(request: Request):
     """None to let the request through, or the 429 to return. Only /api/* is counted."""
-    if not request.url.path.startswith("/api/") or db.is_full():
+    path = request.url.path
+    if not path.startswith("/api/") or path in _API_RATE_EXEMPT or db.is_full():
         return None
     from . import mcp_keys, ratelimit
     who = mcp_keys.resolve_key(request.headers.get("x-fran-key"))
