@@ -45,7 +45,7 @@ What makes it different from a static database: counts are **live** and grow as 
 proceeds; every peptide carries its real measured **RT × 1/K₀** distribution rather than a
 single consensus value; searches from **four engines** (Spectronaut, DIA-NN, FragPipe,
 Radiant) sit side by side on the *same raw files*, so you can see where they disagree; and
-there is a queryable **MCP endpoint** so an AI agent can ask the corpus questions directly.
+there is a queryable **MCP endpoint** so an AI agent can ask the corpus questions directly. Programmatic access (the MCP endpoint, and automated or bulk use of the API) is **by approval**: see [Programmatic access](#programmatic-access).
 
 FRAN is part of **[STAN](https://github.com/bsphinney/stan)** (stan-proteomics.org). The app and its database are internally named "DE-LIMP" / `delimp` (the PostgreSQL database is called `delimp` and the environment variables are `DELIMP_*`); in this repo it is simply the name of the underlying proteomics observation database and its corpus.
 
@@ -114,7 +114,7 @@ exposing an instance to anyone.**
   engine: agreement at precursor / peptide / protein level, quantitative correlation, and the
   peptides each engine claims alone.
 - **Ion-mobility showcase** — full-screen RT × 1/K₀ scatter, coloured by charge.
-- **MCP endpoint** — the corpus as a tool an AI agent can query.
+- **MCP endpoint** — the corpus as a tool an AI agent can query, with an access key (see [Programmatic access](#programmatic-access)).
 
 ## Using FRAN in a core facility
 
@@ -320,7 +320,7 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 | Ingest: Spectronaut, DIA-NN, FragPipe, Radiant | ✅ shipped | four engines, `ingest/corpus_ingest.py` |
 | Cross-engine comparison page | ✅ shipped | v0.18.0, pairwise per raw file |
 | Installable schema + install guide | ✅ shipped | container-verified against empty PG 16 |
-| MCP endpoint | ✅ shipped | rate-limited |
+| MCP endpoint | ✅ shipped | by access key; rate-limited |
 | Spectrum lane (observed MS2) | ✅ shipped | Lance, datasets verified against checksums |
 | XIC lane — Spectronaut | ✅ shipped | from `.xic.db` |
 | XIC lane — DIA-NN | 🟡 in progress | adapter written + tested; traces being copied over |
@@ -368,6 +368,16 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 Issues and pull requests welcome. If you are adding an ingest adapter for another engine, the
 existing ones live in `ingest/` and each is a `_records()` dispatch plus a version detector —
 `ingest/radiant_to_corpus.py` is the smallest complete example.
+
+## Programmatic access
+
+The website needs no account and no key. Anything automated is by approval:
+
+- **AI tools (MCP).** The MCP endpoint requires a personal access key, sent in the `X-FRAN-Key` header. A key reaches the same public, anonymised data the website shows.
+- **Scripts and bulk use of the API.** Requests to `/api/*` without a key are limited per address to a rate that suits browsing, not harvesting. An approved key raises the limit.
+- **To request a key**, contact the UC Davis Proteomics Core (see [Contact / issues](#contact--issues)) and say who you are and what you plan to do with the data. Keys are personal and can be revoked.
+
+If you run your own FRAN, access is open until you configure a key secret; see `app/mcp_keys.py`.
 
 ## How to cite
 
