@@ -23,6 +23,16 @@ def client_ip(request) -> str:
     return request.client.host if request.client else "?"
 
 
+def edge_ip(request) -> str:
+    """The client address as the PLATFORM saw it. Azure App Service APPENDS the real peer to
+    X-Forwarded-For, so the LAST hop is the one a caller cannot forge; the first hop is whatever the
+    caller sent. Use this (not client_ip) wherever the limit is a control and not a courtesy."""
+    hops = [h.strip() for h in (request.headers.get("x-forwarded-for", "") or "").split(",") if h.strip()]
+    if hops:
+        return _PORT_SUFFIX.sub("", hops[-1])
+    return request.client.host if request.client else "?"
+
+
 _lock = threading.Lock()
 _hits: dict[str, deque] = defaultdict(deque)
 _last_gc = [0.0]

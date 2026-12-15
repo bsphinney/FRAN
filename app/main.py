@@ -47,7 +47,7 @@ def _build_sha() -> str | None:
 
 BUILD_SHA = _build_sha()
 
-APP_VERSION = "0.26.1"  # 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
+APP_VERSION = "0.27.0"  # 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
                         #         on every peptide — intensity_log2 has no writer and is entirely
                         #         NULL corpus-wide, so the log is now derived from `intensity`.
                         # 0.18.0: cross-engine comparison page (#engines) — agreement funnel,
@@ -109,7 +109,49 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 # Read-only MCP server (Streamable HTTP) at /mcp — wraps the PUBLIC queries.py functions as tools so
 # an MCP client (e.g. Claude Code) can query the corpus. PUBLIC-only: MCP requests don't set an
 # internal scope, so the db allowlist keeps them on the public layer (see app/mcp_server.py).
-app.mount("/mcp", build_mcp_app())
+_ACCESS_DENIED = {
+    "error": "access key required",
+    "detail": ("Programmatic access to FRAN (MCP tools and bulk API use) is by approval. The website "
+               "itself needs no key. To request a key, contact the UC Davis Proteomics Core "
+               "(see the repository README), then send it in the X-FRAN-Key header."),
+}
+
+
+async def _deny(scope, receive, send):
+    # 403, never 401: a 401 makes MCP clients start an OAuth discovery flow this server does not offer.
+    await JSONResponse(_ACCESS_DENIED, status_code=403)(scope, receive, send)
+
+
+def _log_key_use(email: str, tier: str, where: str) -> None:
+    import logging
+    logging.getLogger("fran.access").info("key use: %s (%s) %s", email, tier, where)
+
+
+class _McpPublicGate:
+    """ASGI wrapper around the public /mcp app. While the gate is on (mcp_keys.gate_enabled) a request
+    needs a valid X-FRAN-Key -- staff or approved -- and anything else gets a 403. Tools on this server
+    always redact, whoever calls."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        from . import mcp_keys, privacy
+        db.set_scope(None)
+        privacy.set_reveal(False)
+        if mcp_keys.gate_enabled():
+            who = mcp_keys.resolve_key(Request(scope, receive).headers.get("x-fran-key"))
+            if who is None:
+                await _deny(scope, receive, send)
+                return
+            _log_key_use(who[0], who[1], "/mcp")
+        await self.app(scope, receive, send)
+
+
+app.mount("/mcp", _McpPublicGate(build_mcp_app()))
 
 
 # ---------------------------------------------------------------------------
@@ -153,9 +195,16 @@ class _McpAuthGate:
         db.set_scope(None)
         privacy.set_reveal(False)
         # (1) PRIMARY: per-user API key in the custom X-FRAN-Key header (rides past EasyAuth untouched).
-        key_email = mcp_keys.email_for_key(request.headers.get("x-fran-key"))
-        if key_email:
-            set_auth({"authorized": True, "has_principal": True, "email": key_email})
+        who = mcp_keys.resolve_key(request.headers.get("x-fran-key"))
+        if who and who[1] == "staff":
+            _log_key_use(who[0], "staff", "/mcp-auth")
+            set_auth({"authorized": True, "has_principal": True, "email": who[0]})
+            await self.app(scope, receive, send)
+            return
+        if who:
+            # An APPROVED (non-staff) key: the public tools only, redacted. Never the confidential ones.
+            _log_key_use(who[0], "approved", "/mcp-auth")
+            set_auth({"authorized": False, "has_principal": True, "email": who[0]})
             await self.app(scope, receive, send)
             return
         # (2) FALLBACK: a verified, allowlisted EasyAuth principal (logged-in core-staff browser session).
@@ -165,7 +214,13 @@ class _McpAuthGate:
                       "email": auth.caller_email(request, principal)})
             await self.app(scope, receive, send)
             return
-        # (3) Otherwise PUBLIC tier — NOT a 401. Internal tools return "not authorized"; public ones work.
+        # (3) No key and no authorized principal. While the gate is on this is refused, or /mcp-auth
+        #     would be an anonymous way round the gate on /mcp. A logged-in but not allow-listed
+        #     principal is refused too: being able to sign in is not approval.
+        if mcp_keys.gate_enabled():
+            await _deny(scope, receive, send)
+            return
+        # Gate off (no key secret configured, or FRAN_MCP_OPEN=1): PUBLIC tier, not an error.
         set_auth({"authorized": False, "has_principal": principal is not None,
                   "email": auth.caller_email(request, principal) if principal is not None else None})
         await self.app(scope, receive, send)
@@ -204,10 +259,13 @@ async def _db_handler(request: Request, exc: Exception):
     import psycopg2
 
     if isinstance(exc, psycopg2.Error):
-        return JSONResponse(
-            status_code=503,
-            content={"detail": f"{type(exc).__name__}: {str(exc).strip()[:300]}"},
-        )
+        # The class name is enough for the "Database unavailable" card. The message can carry SQL
+        # and host details, so it goes to the server log, not to the client.
+        import logging
+        logging.getLogger("fran.db").error("%s on %s: %s", type(exc).__name__, request.url.path,
+                                           str(exc).strip()[:600])
+        return JSONResponse(status_code=503,
+                            content={"detail": f"Database unavailable ({type(exc).__name__})."})
     raise exc
 
 
@@ -246,7 +304,35 @@ async def _auth_mw(request: Request, call_next):
     # GLOBAL name-reveal only for the unrestricted (full/core-staff) view. Lab users see SANITIZED
     # global views — their own real data is served, scoped, by /api/my — so no cross-lab leak.
     privacy.set_reveal(db.is_full() or privacy.key_ok(key))
+    limited = _api_rate_check(request)
+    if limited is not None:
+        return limited
     return await call_next(request)
+
+
+# Requests per minute to /api/* from one address with no key, and from one approved key. A page of
+# the site makes a handful of /api calls, so the anonymous limit is far above ordinary browsing and
+# well below a scraper's loop. Core staff (full tier) are not limited.
+_API_RATE_ANON = int(os.environ.get("FRAN_API_RATE", "240"))
+_API_RATE_KEY = int(os.environ.get("FRAN_API_KEY_RATE", "1200"))
+
+
+def _api_rate_check(request: Request):
+    """None to let the request through, or the 429 to return. Only /api/* is counted."""
+    if not request.url.path.startswith("/api/") or db.is_full():
+        return None
+    from . import mcp_keys, ratelimit
+    who = mcp_keys.resolve_key(request.headers.get("x-fran-key"))
+    if who:
+        bucket, limit = f"api-key:{who[0]}", _API_RATE_KEY
+    else:
+        bucket, limit = f"api-ip:{ratelimit.edge_ip(request)}", _API_RATE_ANON
+    if limit <= 0 or ratelimit.allow(bucket, limit=limit, window_s=60):
+        return None
+    return JSONResponse(
+        status_code=429, headers={"Retry-After": "60"},
+        content={"detail": ("Too many requests. Automated or bulk use of the FRAN API is by approval; "
+                            "contact the UC Davis Proteomics Core for an access key.")})
 
 
 def ok(data):
@@ -370,6 +456,32 @@ def mcp_key_page(request: Request):
     add_cmd = (f'claude mcp add --transport http --header "X-FRAN-Key: {key}" '
                f'fran {PUBLIC_ORIGIN}/mcp-auth/')
     return _no_store(HTMLResponse(_MCP_KEY_PAGE.format(email=email, key=key, add_cmd=add_cmd)))
+
+
+@app.get("/api/internal/access-keys")
+def api_access_keys(request: Request, email: str | None = None):
+    """CORE STAFF ONLY. Lists the emails approved for programmatic access (FRAN_API_USERS). With
+    ?email=, returns that person's key and the command to give them -- only if the email is already
+    on the list, so approving someone is always the deliberate act of adding them to the app setting."""
+    if not db.is_full():
+        raise HTTPException(404, "Not found.")
+    from . import mcp_keys
+    approved = mcp_keys._api_users()
+    out: dict = {"approved": approved, "staff": mcp_keys._allowed_users(),
+                 "gate_enabled": mcp_keys.gate_enabled()}
+    if email:
+        e = email.strip().lower()
+        if e not in approved:
+            raise HTTPException(404, "That email is not in FRAN_API_USERS. Add it to the app setting "
+                                     "first; that is the approval.")
+        if mcp_keys._secret() is None:
+            raise HTTPException(503, "FRAN_MCP_KEY_SECRET is not set on this deployment.")
+        k = mcp_keys.derive_key(e)
+        out["key_for"] = {"email": e, "key": k,
+                          "mcp_command": (f'claude mcp add --transport http --header "X-FRAN-Key: {k}" '
+                                          f"fran {PUBLIC_ORIGIN}/mcp/"),
+                          "api_header": f"X-FRAN-Key: {k}"}
+    return _no_store(JSONResponse(out))
 
 
 @app.get("/api/me")

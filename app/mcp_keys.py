@@ -76,3 +76,36 @@ def email_for_key(presented_key: str | None) -> str | None:
         if hmac.compare_digest(derive_key(email), presented):
             return email
     return None
+
+
+# ---------------------------------------------------------------------------
+# APPROVED EXTERNAL USERS (public data only) and the access gate
+# ---------------------------------------------------------------------------
+# FRAN_ALLOWED_USERS are core staff: their key opens the confidential tools.
+# FRAN_API_USERS are people the core director has approved for PROGRAMMATIC access to the PUBLIC
+# layer (MCP tools, and a higher REST rate limit). Their key never opens a confidential tool and
+# never reveals a real file or search name. Same derivation, same secret: removing an email from
+# the list revokes that key; rotating FRAN_MCP_KEY_SECRET revokes every key.
+def _api_users() -> list[str]:
+    return [u.strip().lower() for u in os.environ.get("FRAN_API_USERS", "").split(",") if u.strip()]
+
+
+def resolve_key(presented_key: str | None) -> tuple[str, str] | None:
+    """(email, tier) for a presented X-FRAN-Key, or None. tier is "staff" (FRAN_ALLOWED_USERS) or
+    "approved" (FRAN_API_USERS). Staff wins if an email is on both lists. Fail-closed exactly as
+    email_for_key: no secret configured -> None."""
+    if not presented_key or _secret() is None:
+        return None
+    presented = presented_key.strip()
+    for tier, users in (("staff", _allowed_users()), ("approved", _api_users())):
+        for email in users:
+            if hmac.compare_digest(derive_key(email), presented):
+                return email, tier
+    return None
+
+
+def gate_enabled() -> bool:
+    """Is anonymous MCP access refused? Yes whenever keys are configured (FRAN_MCP_KEY_SECRET set),
+    unless FRAN_MCP_OPEN=1. A fresh install with no secret keeps the open public MCP it always had,
+    because without a secret no key could ever be issued and a gate would only lock everyone out."""
+    return _secret() is not None and os.environ.get("FRAN_MCP_OPEN", "") != "1"
