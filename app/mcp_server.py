@@ -30,7 +30,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import queries
+from . import privacy, queries
 
 # Spectra are served per-peptide and rate-limited so the blob cannot be scraped in a loop — the same
 # "no bulk-download path" invariant the REST /api/peptide/{seq}/observed route enforces per client IP.
@@ -82,6 +82,14 @@ def _safe(obj: Any) -> Any:
     return obj
 
 
+def _public(obj: Any) -> Any:
+    """JSON-safe AND redacted, for anonymous callers. The REST layer hashes raw filenames and
+    search/project names in ok() (privacy.redact); a tool that returned _safe() alone handed the real
+    names -- which encode customer, sample and project -- to anyone who could reach /mcp. Every tool on
+    this PUBLIC server returns through here, and never reveals."""
+    return privacy.redact(_safe(obj), False)
+
+
 # ---------------------------------------------------------------------------
 # Tools — each wraps ONE existing public query function.
 # ---------------------------------------------------------------------------
@@ -90,7 +98,7 @@ def corpus_overview() -> dict[str, Any]:
     """High-level snapshot of the whole corpus: counts of searches, raw files, identified organisms,
     precursors, proteins, distinct peptides and distinct protein groups (some are exact, some are
     fast planner estimates flagged by the "estimated" key). Good first call to size up the corpus."""
-    return _safe(queries.overview_counts())
+    return _public(queries.overview_counts())
 
 
 @mcp.tool()
@@ -109,7 +117,7 @@ def search_proteins(q: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
     if len((q or "").strip()) < 2:
         return {"rows": [], "total": 0, "limit": limit, "offset": offset,
                 "error": "Query must be at least 2 characters."}
-    return _safe(queries.search_proteins(q, limit, offset))
+    return _public(queries.search_proteins(q, limit, offset))
 
 
 @mcp.tool()
@@ -128,7 +136,7 @@ def search_peptides(q: str, exact: bool = False, limit: int = 50, offset: int = 
     if len((q or "").strip()) < 2:
         return {"rows": [], "total": 0, "limit": limit, "offset": offset,
                 "error": "Query must be at least 2 characters."}
-    return _safe(queries.search_peptides(q, exact, limit, offset))
+    return _public(queries.search_peptides(q, exact, limit, offset))
 
 
 @mcp.tool()
@@ -141,7 +149,7 @@ def protein_detail(protein_group: str) -> dict[str, Any]:
     Args:
         protein_group: the protein_group identifier to look up.
     """
-    return _safe(queries.protein_detail(protein_group))
+    return _public(queries.protein_detail(protein_group))
 
 
 @mcp.tool()
@@ -153,7 +161,7 @@ def peptide_detail(stripped_seq: str) -> dict[str, Any]:
     Args:
         stripped_seq: the unmodified amino-acid sequence (case-insensitive).
     """
-    return _safe(queries.peptide_detail(stripped_seq))
+    return _public(queries.peptide_detail(stripped_seq))
 
 
 @mcp.tool()
@@ -179,7 +187,7 @@ def peptide_observed_spectrum(stripped_seq: str, charge: int | None = None) -> d
                 "detail": "Too many spectrum requests through the public MCP server. This endpoint is "
                           "deliberately not a bulk-download path; contact bsphinney@ucdavis.edu for an export."}
     z = max(1, min(charge, 6)) if charge else None
-    return _safe({"observed": obs.observed_spectrum(stripped_seq, z)})
+    return _public({"observed": obs.observed_spectrum(stripped_seq, z)})
 
 
 @mcp.tool()
@@ -192,7 +200,7 @@ def gene_detail(gene: str) -> dict[str, Any]:
     Args:
         gene: the gene symbol to look up.
     """
-    return _safe(queries.gene_detail(gene))
+    return _public(queries.gene_detail(gene))
 
 
 @mcp.tool()
@@ -206,7 +214,7 @@ def list_searches(limit: int = 50, offset: int = 0) -> dict[str, Any]:
         limit: max rows (capped at 200).
         offset: pagination offset.
     """
-    return _safe(queries.list_searches(limit, offset))
+    return _public(queries.list_searches(limit, offset))
 
 
 def build_mcp_app():
