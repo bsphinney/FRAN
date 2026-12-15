@@ -67,6 +67,13 @@ mcp_server_auth.set_auth({"authorized": True, "has_principal": True, "email": "s
 check(leaks(mcp_server_auth.list_searches()), "/mcp-auth list_searches (allow-listed): real names shown")
 mcp_server_auth.set_auth(None)
 
+# A tool added later must not skip the redaction: no bare `return _safe(` in either server.
+import re  # noqa: E402
+_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
+for _f in ("mcp_server.py", "mcp_server_auth.py"):
+    _src = open(os.path.join(_root, _f)).read()
+    check(not re.search(r"return\s+_safe\(", _src), f"{_f}: no tool returns through _safe() alone")
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED")
