@@ -10,8 +10,8 @@ Three related complaints, one root cause.
 
 ### 1. There is no way to look up a submission number
 
-`https://fran.stan-proteomics.org/#/run/8221f5fc-…` is submission PROT_0793 — ProtiFi LLC — but
-nothing in the UI says so, and there is no route that accepts `PROT_0793`. The data is present:
+`https://fran.stan-proteomics.org/#/run/8221f5fc-…` is submission PROT_0000 — an external company — but
+nothing in the UI says so, and there is no route that accepts `PROT_0000`. The data is present:
 `internal_submission()` already returns the CoreOmics record, its samples, every linked FRAN search
 AND the share location. It simply has no front door, and it is keyed by the hex `submission_id`
 rather than the human number.
@@ -46,7 +46,7 @@ hide a dataset that is already quietly going out of date.
 
 ## Goals
 
-- A submission number is a first-class way to navigate FRAN: `PROT_0793` resolves to a page.
+- A submission number is a first-class way to navigate FRAN: `PROT_0000` resolves to a page.
 - The un-ingested inventory becomes MORE visible than it is today, not less, and is expressed
   per-submission ("10 runs on the share at R:\…") rather than as a colour on a chip.
 - The collaborators page becomes a lookup, because that is what it is used for.
@@ -68,7 +68,7 @@ hide a dataset that is already quietly going out of date.
 | Route | Purpose |
 |---|---|
 | `#/submissions` | List, newest first, with a search box |
-| `#/submission/PROT_0793` | Detail. Also accepts the hex id, so existing links keep working |
+| `#/submission/PROT_0000` | Detail. Also accepts the hex id, so existing links keep working |
 
 ### List
 
@@ -91,7 +91,7 @@ Default sort is `submitted_at DESC`, which makes this the recent-work view.
 
 `internal_submission()` already returns everything needed and is unchanged apart from accepting an
 `internal_id`. Resolution order: if the argument matches `^PROT_\d{4}$` (case-insensitive, and
-bare `793`/`0793` normalised to `PROT_0793`), look up `internal_id`; otherwise treat it as the hex
+bare `793`/`0000` normalised to `PROT_0000`), look up `internal_id`; otherwise treat it as the hex
 `submission_id`. Both forms must keep working — `internal_lab()` already links by hex.
 
 The page shows CoreOmics metadata, the sample table, linked FRAN searches, and — prominently when
@@ -100,15 +100,15 @@ The page shows CoreOmics metadata, the sample table, linked FRAN searches, and �
 ### Search
 
 One box, present on both this tab and collaborators, accepting: a submission number (`793`,
-`0793`, `PROT_0793`), an institute, a PI or submitter name, or an email. A submission number routes
+`0000`, `PROT_0000`), an institute, a PI or submitter name, or an email. A submission number routes
 straight to the detail page. Everything else lists matches.
 
 `internal_people_search()` already exists and its docstring claims "submission number", but it has
 two specific defects that make it unable to answer this question today:
 
 1. It matches `p.coreomics_submission_id::text ILIKE …` — the **hex** id. It never looks at
-   `co.internal_id`, so typing `PROT_0793` or `0793` returns nothing. Fix: add `co.internal_id`
-   to the WHERE clause, and normalise a bare `793`/`0793` to `PROT_0793` before matching.
+   `co.internal_id`, so typing `PROT_0000` or `0000` returns nothing. Fix: add `co.internal_id`
+   to the WHERE clause, and normalise a bare `793`/`0000` to `PROT_0000` before matching.
 2. It selects `FROM delimp_search_provenance`, so a submission can only be found if it already has
    a FRAN search. That structurally excludes the 581 numbered submissions with no linked search and
    every one of the 1,624 located-but-un-ingested folders — precisely the rows the new tab exists to
@@ -210,7 +210,7 @@ nicety for a new status column. It is the reason the scanner is sequenced first 
 
 ## Testing
 
-- `PROT_0793`, `0793` and `793` all resolve to the same submission; the hex id still resolves.
+- `PROT_0000`, `0000` and `793` all resolve to the same submission; the hex id still resolves.
 - A submission with searches shows `✅`; one with only a service dir shows `📦` with folder and count;
   one with neither shows the explicit no-data state.
 - The scanner is idempotent: a second run changes only `scanned_at`.
@@ -224,5 +224,5 @@ nicety for a new status column. It is the reason the scanner is sequenced first 
    frozen in June.
 2. Submission-number resolution + list endpoint.
 3. The tab, then the collaborators re-layout.
-4. Link `PROT_0793`'s two searches (`coreomics_submission_id = 1ed8b74497e4`), which are currently
+4. Link `PROT_0000`'s two searches (`coreomics_submission_id = 1ed8b74497e4`), which are currently
    NULL, as the first fully-wired example.

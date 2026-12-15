@@ -3,7 +3,7 @@
 > `.github/workflows/deploy.yml`. The HF metadata header was removed from `README.md` (GitHub cannot
 > hide YAML frontmatter, so it rendered as a table above the README).
 >
-> This file is kept for history. To self-host, see [INSTALL.md](INSTALL.md) — the `Dockerfile` still
+> This file is kept for history. To self-host, see [INSTALL.md](../../INSTALL.md) — the `Dockerfile` still
 > works and is what `docker run -p 7860:7860` in that guide uses.
 
 # DE-LIMP Corpus Browser

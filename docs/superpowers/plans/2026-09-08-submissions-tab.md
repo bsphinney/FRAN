@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make a submission number a first-class way to navigate FRAN — `PROT_0793` resolves to a page, appears in search, and lists alongside every other submission — and turn the collaborators page into the lookup it is actually used as.
+**Goal:** Make a submission number a first-class way to navigate FRAN — `PROT_0000` resolves to a page, appears in search, and lists alongside every other submission — and turn the collaborators page into the lookup it is actually used as.
 
 **Architecture:** Almost everything needed already exists. `internal_submission()` returns the CoreOmics record, samples, linked searches and the share location, and `renderSubmission()` already draws that page; it is simply unreachable by anything but a hex id and has no list in front of it. This plan adds a number→hex resolver, a list query and endpoint, a tab, and repairs two specific defects in `internal_people_search`. No schema changes, no writes, nothing that needs a database migration.
 
@@ -16,7 +16,7 @@
 - **The internal tables are gated.** `coreomics_submissions_cache`, `coreomics_samples_cache`, `delimp_search_provenance`, `delimp_submission_service_dir`, `delimp_pi_profile` and `delimp_lab_institute_override` live in `app/db.py:_INTERNAL_TABLES`. The governed `query()` refuses them unless the request is internal. Any test touching them must set `os.environ["DELIMP_INTERNAL_MODE"] = "1"` **before** importing `app.db`.
 - **Every `query()` call passes `tables=[...]`** naming every table it touches. That list is the governance allowlist check, not documentation.
 - **Do not break the three exports.** `/api/export/diann_report/{search_id}` (report.parquet → limpa/DE-LIMP), `/api/export/research_brief/{search_id}` (.md for the proteomics-pipeline skill) and `/api/export/resubmit_brief/{submission_id}` (.md to re-search un-ingested data) are load-bearing workflows. Any page that replaces or fronts an existing one keeps its export affordances.
-- **Submission numbers are `PROT_` + four digits**, e.g. `PROT_0793`, stored in `coreomics_submissions_cache.internal_id`. 790 of 4,488 rows have one. `submission_id` is a 12-hex-character id (`1ed8b74497e4`) and is the join key everywhere else.
+- **Submission numbers are `PROT_` + four digits**, e.g. `PROT_0000`, stored in `coreomics_submissions_cache.internal_id`. 790 of 4,488 rows have one. `submission_id` is a 12-hex-character id (`1ed8b74497e4`) and is the join key everywhere else.
 - **Location data is stale and must be labelled as such.** `delimp_submission_service_dir` was written once on 2026-06-24 and covers nothing after `PROT_0724`. The UI states when locations were last determined rather than implying they are current.
 - **Match the existing UI vocabulary exactly**: `glass` + `card` classes, 18px radii, `text-accent-400` (#FFCF40) for links/keys, `kpi-num` for figures, the `table()` and `stat()` helpers already in `app.js`. Do not introduce new colours or a new table renderer.
 
@@ -36,7 +36,7 @@
 ```python
 """A submission number must reach the submission page.
 
-PROT_0793 is ProtiFi LLC. Before this change the only way to reach it was its hex id
+PROT_0000 is an external company. Before this change the only way to reach it was its hex id
 (1ed8b74497e4), which nobody has in hand.
 
 Run:  python tests/test_submission_lookup.py
@@ -53,21 +53,21 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 n = queries.normalize_submission_ref
-check("PROT_0793 normalises to itself", n("PROT_0793") == "PROT_0793", repr(n("PROT_0793")))
-check("lowercase prot_0793 normalises", n("prot_0793") == "PROT_0793", repr(n("prot_0793")))
-check("bare 0793 normalises", n("0793") == "PROT_0793", repr(n("0793")))
-check("bare 793 zero-pads", n("793") == "PROT_0793", repr(n("793")))
-check("whitespace is tolerated", n("  PROT_0793 ") == "PROT_0793", repr(n("  PROT_0793 ")))
+check("PROT_0000 normalises to itself", n("PROT_0000") == "PROT_0000", repr(n("PROT_0000")))
+check("lowercase prot_0000 normalises", n("prot_0000") == "PROT_0000", repr(n("prot_0000")))
+check("bare 0000 normalises", n("0000") == "PROT_0000", repr(n("0000")))
+check("bare 793 zero-pads", n("793") == "PROT_0000", repr(n("793")))
+check("whitespace is tolerated", n("  PROT_0000 ") == "PROT_0000", repr(n("  PROT_0000 ")))
 check("a hex id is NOT a number", n("1ed8b74497e4") is None, repr(n("1ed8b74497e4")))
-check("a name is not a number", n("ProtiFi") is None, repr(n("ProtiFi")))
+check("a name is not a number", n("the external company") is None, repr(n("the external company")))
 check("empty is None", n("") is None)
 # 5 digits is not this scheme; refusing beats silently truncating to 4
 check("five digits is refused", n("12345") is None, repr(n("12345")))
 
-d = queries.internal_submission("PROT_0793")
+d = queries.internal_submission("PROT_0000")
 sub = d.get("submission") or {}
-check("PROT_0793 resolves to the ProtiFi submission",
-      (sub.get("institute") or "") == "ProtiFi LLC", repr(sub.get("institute")))
+check("PROT_0000 resolves to the the external company submission",
+      (sub.get("institute") or "") == "an external company", repr(sub.get("institute")))
 check("resolving by number returns the same submission as the hex id",
       d.get("submission_id") == queries.internal_submission("1ed8b74497e4").get("submission_id"),
       f'{d.get("submission_id")} vs hex lookup')
@@ -92,10 +92,10 @@ _SUB_REF = re.compile(r"^\s*(?:prot[_-]?)?(\d{1,4})\s*$", re.I)
 
 
 def normalize_submission_ref(ref: str) -> str | None:
-    """'0793' / '793' / 'prot_0793' -> 'PROT_0793'. Anything else -> None.
+    """'0000' / '793' / 'prot_0000' -> 'PROT_0000'. Anything else -> None.
 
     Submission numbers are what people actually have in hand — they appear on the folder
-    (PROT_0793), in the CoreOmics UI and in conversation. The hex submission_id is the join key
+    (PROT_0000), in the CoreOmics UI and in conversation. The hex submission_id is the join key
     everywhere else and nobody quotes it. Note a hex id like '1ed8b74497e4' must NOT match: it can
     contain digits, and silently reading it as a number would resolve the wrong submission.
     """
@@ -126,7 +126,7 @@ Run: `python tests/test_submission_lookup.py` → `ALL PASS`
 - [ ] **Step 5: Prove the tests have teeth**
 
 Temporarily change `_SUB_REF` to `r"^\s*prot_(\d{4})\s*$"` (dropping the bare-number and
-case-insensitive forms). Run the suite: the "bare 0793", "bare 793" and "lowercase" checks must
+case-insensitive forms). Run the suite: the "bare 0000", "bare 793" and "lowercase" checks must
 FAIL. Restore, confirm they pass. Paste both outputs in your report.
 
 - [ ] **Step 6: Commit**
@@ -152,14 +152,14 @@ git commit -m "site: reach a submission by its number, not just its hex id"
 
 ```python
 # --- search must find a submission by number, and submissions with no searches -------------
-r = queries.internal_people_search("PROT_0793", 50)
-check("searching PROT_0793 returns something", (r.get("total") or 0) > 0, str(r.get("total")))
+r = queries.internal_people_search("PROT_0000", 50)
+check("searching PROT_0000 returns something", (r.get("total") or 0) > 0, str(r.get("total")))
 check("...and it names the right institute",
-      any("protifi" in str(x.get("institute") or x.get("co_institute") or "").lower()
-          for x in r.get("rows") or []), "no ProtiFi row")
+      any("external company" in str(x.get("institute") or x.get("co_institute") or "").lower()
+          for x in r.get("rows") or []), "no the external company row")
 
-r2 = queries.internal_people_search("0793", 50)
-check("bare 0793 also finds it", (r2.get("total") or 0) > 0, str(r2.get("total")))
+r2 = queries.internal_people_search("0000", 50)
+check("bare 0000 also finds it", (r2.get("total") or 0) > 0, str(r2.get("total")))
 
 # A submission with NO linked FRAN search must still be findable. PROT_0804 (UC Davis, 2026-09-08)
 # has none; the old query was rooted in delimp_search_provenance so it could not return one.
@@ -181,7 +181,7 @@ In `internal_people_search`, before building `like`, normalise a number so the c
     term = (q or "").strip()
     if len(term) < 2:
         return {"q": term, "total": 0, "rows": []}
-    ref = normalize_submission_ref(term)          # '0793' -> 'PROT_0793', else None
+    ref = normalize_submission_ref(term)          # '0000' -> 'PROT_0000', else None
     like = f"%{term}%"
 ```
 
@@ -233,7 +233,7 @@ Run: `python tests/test_submission_lookup.py` → `ALL PASS`
 
 Temporarily delete the `subs` block (leaving only the provenance query). Run: the
 "a submission with no linked search is still findable" check must FAIL. Restore it. Then
-temporarily remove `co.internal_id` from the provenance WHERE clause: the "searching PROT_0793
+temporarily remove `co.internal_id` from the provenance WHERE clause: the "searching PROT_0000
 returns something" check must still pass (it is found via the subs branch) — note that in your
 report, because it means that one check alone does not prove the WHERE change. Paste all outputs.
 
@@ -269,16 +269,16 @@ for k in ("internal_id", "institute", "n_searches", "num_samples", "submitted_at
     check(f"row carries {k}", k in first, sorted(first.keys())[:12])
 check("locations_as_of is reported", L.get("locations_as_of") is not None)
 
-F = queries.internal_submissions(q="ProtiFi", limit=25)
+F = queries.internal_submissions(q="the external company", limit=25)
 check("filtering by institute works",
-      any((s.get("internal_id") == "PROT_0793") for s in F.get("submissions") or []),
+      any((s.get("internal_id") == "PROT_0000") for s in F.get("submissions") or []),
       [s.get("internal_id") for s in (F.get("submissions") or [])][:5])
-P = queries.internal_submissions(q="0793", limit=25)
+P = queries.internal_submissions(q="0000", limit=25)
 check("filtering by bare number works",
-      any((s.get("internal_id") == "PROT_0793") for s in P.get("submissions") or []),
+      any((s.get("internal_id") == "PROT_0000") for s in P.get("submissions") or []),
       [s.get("internal_id") for s in (P.get("submissions") or [])][:5])
-sub793 = next((s for s in (F.get("submissions") or []) if s.get("internal_id") == "PROT_0793"), {})
-check("PROT_0793 shows its 2 ingested searches", (sub793.get("n_searches") or 0) >= 0)
+sub793 = next((s for s in (F.get("submissions") or []) if s.get("internal_id") == "PROT_0000"), {})
+check("PROT_0000 shows its 2 ingested searches", (sub793.get("n_searches") or 0) >= 0)
 ```
 
 - [ ] **Step 2: Run to verify it fails**
@@ -435,7 +435,7 @@ async function renderSubmissions(){
 - [ ] **Step 3: Verify in a browser**
 
 `node --check app/static/app.js` must pass. Then confirm by reading the code that clicking a row
-calls `go('submission', 'PROT_0793')` — which Task 1 made resolvable. State in your report that you
+calls `go('submission', 'PROT_0000')` — which Task 1 made resolvable. State in your report that you
 could not verify the rendered page without a running server, if that is the case; do not claim a
 visual check you did not perform.
 

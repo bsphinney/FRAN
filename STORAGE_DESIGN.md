@@ -113,7 +113,7 @@ Step 1 is what makes step 2 small. Today step 1 is impossible, so everything sca
 
 ## 3. Run similarity metadata — the highest-value single addition
 
-> ⚠️ **CORRECTED 2026-07-29 — see `IMPLEMENTATION_PLAN.md` §1.1 and §1.3.** This section was written
+> ⚠️ **CORRECTED 2026-07-29 — see `docs/internal/IMPLEMENTATION_PLAN.md` §1.1 and §1.3.** This section was written
 > without inspecting Postgres (§0 says so). The schema was then inspected live, and the premise below
 > is wrong: **the metadata largely exists.** `raw_files` holds 19,874 rows with `gradient_minutes`
 > **98.7% populated** — the dominant term in RT comparability — plus `instrument_model`/`serial` at
@@ -124,7 +124,7 @@ Step 1 is what makes step 2 small. Today step 1 is impossible, so everything sca
 > 1,963 searches are single-raw; and `delimp_spectrum_lane` carries no run or raw_path column. So you
 > cannot tell which runs a `.lance` holds without opening it, and adding more metadata buys nothing
 > on its own. The highest-value single item is therefore `delimp_spectrum_lane_runs`
-> (`IMPLEMENTATION_PLAN.md` §4.2), not a metadata-collection push.
+> (`docs/internal/IMPLEMENTATION_PLAN.md` §4.2), not a metadata-collection push.
 >
 > Genuinely absent and worth adding: `irt_calibration_source` (the subtle one this section is right
 > about — recoverable from `RunSummaries/`). Genuinely absent and **dropped by decision**:

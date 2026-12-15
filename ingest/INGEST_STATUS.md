@@ -139,7 +139,7 @@ negative.** `find` over `/quobyte/proteomics-grp` and `/nfs/lssc0/flinders/prote
 | `report.log.txt` scanned | 5,321 |
 | DIA-NN 1.8.1 / 1.8.2 / **1.9** / 1.9.1 | 8 / 42 / **5** / 2 |
 | `report-lib.parquet` beside a **1.9** log | **0** (the only 2 are 1.9.1 — Lauren's Ceres_SDS mouse runs, unrelated) |
-| `report_xic.parquet` on the whole estate | **2** — `brett/glendon/diann251_fragexport16` (DIA-NN 2.5.1) and `brett/siegel_glp1_2026-08-12/par/timstof/xic`; **neither is 1.9** |
+| `report_xic.parquet` on the whole estate | **2** — `brett/glendon/diann251_fragexport16` (DIA-NN 2.5.1) and `brett/example_study_2026-08-12/par/timstof/xic`; **neither is 1.9** |
 
 The source directory is not on the scanned estate. Without its `report_xic.parquet` the ingest
 cannot be re-run, so there is **no precursor correspondence against which to validate any

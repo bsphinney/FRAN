@@ -1,5 +1,13 @@
 # FRAN — Fragment Reference & ANnotation
 
+FRAN is a free, read-only web database of peptide observations from thousands of DIA proteomics runs (including timsTOF diaPASEF), for proteomics researchers who want to check whether, where and how a peptide has been seen before.
+
+### 👉 **[Open the live site: fran.stan-proteomics.org](https://fran.stan-proteomics.org)**
+
+**You do not need to install anything to use it.**
+
+> **Licence:** source-available under the [FRAN Academic License](LICENSE). Free for academic and non-profit use; commercial use needs a licence from the owner (see [License](#license)).
+
 <p align="center">
   <img src="docs/fran-mascot.png" alt="FRAN the mascot — a glamorous drag queen in a purple sequinned gown and FRAN sash, holding a bubbling Erlenmeyer flask beside a mass spectrometer and a whiteboard of equations, giving a thumbs up and saying &quot;Fast, Robust Analysis, darling!&quot;" width="380">
 </p>
@@ -9,8 +17,8 @@
 <p align="center">
   <a href="https://fran.stan-proteomics.org"><img alt="live app" src="https://img.shields.io/badge/live%20app-fran.stan--proteomics.org-0E6F79"></a>
   <img alt="python" src="https://img.shields.io/badge/python-3.11-blue">
-  <img alt="corpus" src="https://img.shields.io/badge/corpus-434M%20precursors-2E7346">
-  <img alt="ion mobility" src="https://img.shields.io/badge/ion%20mobility-92%25-A8681A">
+  <img alt="corpus" src="https://img.shields.io/badge/corpus-1.1B%20precursors%20(15%20Dec%202026)-2E7346">
+  <img alt="ion mobility" src="https://img.shields.io/badge/ion%20mobility-89%25%20(15%20Dec%202026)-A8681A">
 </p>
 
 ## What it is
@@ -23,13 +31,15 @@ DDA twenty years ago. For DIA — and especially for diaPASEF, where every ident
 carries an ion-mobility coordinate — there is essentially nowhere to look.
 
 FRAN is that place. It is a read-only public window onto a live proteomics corpus, browsable
-by **peptide, protein, gene, organism, run, or lab**. The corpus currently holds:
+by **peptide, protein, gene, organism, run, or lab**. As of **15 Dec 2026** the corpus holds (the live site always shows current numbers):
 
 | | |
 |---|---|
-| **434,154,365** precursor identifications | **3,238,768** distinct peptides |
-| **593,541** protein groups | **114** organisms |
-| **2,011** searches across **20,988** raw files | **92%** carry ion mobility (timsTOF / diaPASEF) |
+| **~1.10 billion** precursor identifications | **~4.77 million** distinct peptides |
+| **~909,000** protein groups | **140** organisms |
+| **3,470** searches across **44,189** raw files | **~89%** carry ion mobility (timsTOF / diaPASEF) |
+
+<sub>Figures as of 15 Dec 2026, from the live `/api/overview` endpoint of [fran.stan-proteomics.org](https://fran.stan-proteomics.org); they grow as ingest proceeds.</sub>
 
 What makes it different from a static database: counts are **live** and grow as ingest
 proceeds; every peptide carries its real measured **RT × 1/K₀** distribution rather than a
@@ -37,7 +47,74 @@ single consensus value; searches from **four engines** (Spectronaut, DIA-NN, Fra
 Radiant) sit side by side on the *same raw files*, so you can see where they disagree; and
 there is a queryable **MCP endpoint** so an AI agent can ask the corpus questions directly.
 
-FRAN is part of **[STAN](https://github.com/bsphinney/stan)** (stan-proteomics.org).
+FRAN is part of **[STAN](https://github.com/bsphinney/stan)** (stan-proteomics.org). The app and its database are internally named "DE-LIMP" / `delimp` (the PostgreSQL database is called `delimp` and the environment variables are `DELIMP_*`); in this repo it is simply the name of the underlying proteomics observation database and its corpus.
+
+> ### 🔎 Just want to look something up?
+> **You do not need to install anything.** The public instance is free and needs no login:
+> **[fran.stan-proteomics.org](https://fran.stan-proteomics.org)**
+>
+> Everything below is for running **your own** FRAN, on your own data.
+
+## Quick install — pick your mode
+
+| If you… | Use mode | Time | Guide |
+|---|---|---|---|
+| Just want to browse the public corpus | **None — use the website** | 0 min | [fran.stan-proteomics.org](https://fran.stan-proteomics.org) |
+| Want FRAN over **your own** data, on your laptop | **A — local** | ~30 min | [INSTALL.md](INSTALL.md) |
+| Want an instance your institution can use | **B — hosted** | 1–3 h | [INSTALL.md](INSTALL.md) + §9 |
+| Want your instance to exchange data with other FRANs | **C — federated** | +30 min | [FEDERATION.md](FEDERATION.md) |
+
+FRAN is **not UC-Davis-specific**. `schema/fran_schema.sql` creates the whole corpus schema —
+38 tables, 7 materialized views, 56 indexes — and it is *generated from a live instance* by
+`scripts/dump_schema.py` rather than hand-maintained, so it cannot drift from what the code
+expects. It has been verified by applying it to an empty PostgreSQL 16 and running a first
+ingest through to a served page.
+
+### Mode A — local, on your own data
+
+```bash
+git clone https://github.com/bsphinney/FRAN.git && cd FRAN
+pip install -r requirements.txt
+
+createdb fran                                   # any PostgreSQL 14+
+psql fran -f schema/fran_schema.sql             # 38 tables, 7 matviews, 56 indexes
+
+cp .env.example .env && $EDITOR .env            # point DELIMP_PG_* at YOUR database
+set -a; source .env; set +a                     # the app never auto-loads .env
+
+python ingest/corpus_ingest.py /path/to/searchdir --engine diann --dry-run
+python ingest/corpus_ingest.py /path/to/searchdir --engine diann --bulk-copy
+python ingest/refresh_leaderboards.py           # Highlights are matviews; refresh after ingest
+
+uvicorn app.main:app --reload --port 7860       # open http://localhost:7860
+```
+
+Or with Docker (serves on 7860):
+
+```bash
+docker build -t fran . && docker run -p 7860:7860 --env-file .env fran
+```
+
+Always `--dry-run` first — it parses the report and prints precursor / run / protein-group counts
+without writing, so you can check them against your search engine's own summary before committing.
+
+[INSTALL.md](INSTALL.md) walks through each step, including per-engine ingest commands (Spectronaut
+takes a report *file*, not a directory) and a verification pass. **Read §9 (Security) before
+exposing an instance to anyone.**
+
+## What you can browse
+
+- **Overview** — live counts, species, platform, engine and charge distributions, an RT×IM
+  density map, and recently ingested searches. Auto-refreshes as the corpus grows.
+- **Search** — peptide (substring or exact, trigram-indexed), protein group, or gene.
+- **Peptide / precursor view** — modified forms (ProForma) × charge, per-run RT / 1/K₀ / m/z /
+  q-value / intensity, predicted flyability, cross-engine consensus.
+- **Protein view** — observed peptides, per-search and per-run intensity, sequence coverage.
+- **Cross-engine comparison** (`#/engines`) — for any raw file searched by more than one
+  engine: agreement at precursor / peptide / protein level, quantitative correlation, and the
+  peptides each engine claims alone.
+- **Ion-mobility showcase** — full-screen RT × 1/K₀ scatter, coloured by charge.
+- **MCP endpoint** — the corpus as a tool an AI agent can query.
 
 ## Using FRAN in a core facility
 
@@ -93,73 +170,6 @@ own submissions):
 > real customer and PI names, file paths and submission provenance. The public layer is safe because
 > those tables are not in its allowlist — that property is what you are switching off.
 
-> ### 🔎 Just want to look something up?
-> **You do not need to install anything.** The public instance is free and needs no login:
-> **[fran.stan-proteomics.org](https://fran.stan-proteomics.org)**
->
-> Everything below is for running **your own** FRAN, on your own data.
-
-## Quick install — pick your mode
-
-| If you… | Use mode | Time | Guide |
-|---|---|---|---|
-| Just want to browse the public corpus | **None — use the website** | 0 min | [fran.stan-proteomics.org](https://fran.stan-proteomics.org) |
-| Want FRAN over **your own** data, on your laptop | **A — local** | ~30 min | [INSTALL.md](INSTALL.md) |
-| Want an instance your institution can use | **B — hosted** | 1–3 h | [INSTALL.md](INSTALL.md) + §9 |
-| Want your instance to exchange data with other FRANs | **C — federated** | +30 min | [FEDERATION.md](FEDERATION.md) |
-
-FRAN is **not UC-Davis-specific**. `schema/fran_schema.sql` creates the whole corpus schema —
-36 tables, 7 materialized views, 56 indexes — and it is *generated from a live instance* by
-`scripts/dump_schema.py` rather than hand-maintained, so it cannot drift from what the code
-expects. It has been verified by applying it to an empty PostgreSQL 16 and running a first
-ingest through to a served page.
-
-### Mode A — local, on your own data
-
-```bash
-git clone https://github.com/bsphinney/FRAN.git && cd FRAN
-pip install -r requirements.txt
-
-createdb fran                                   # any PostgreSQL 14+
-psql fran -f schema/fran_schema.sql             # 36 tables, 7 matviews, 56 indexes
-
-cp .env.example .env && $EDITOR .env            # point DELIMP_PG_* at YOUR database
-set -a; source .env; set +a                     # the app never auto-loads .env
-
-python ingest/corpus_ingest.py /path/to/searchdir --engine diann --dry-run
-python ingest/corpus_ingest.py /path/to/searchdir --engine diann --bulk-copy
-python ingest/refresh_leaderboards.py           # Highlights are matviews; refresh after ingest
-
-uvicorn app.main:app --reload --port 7860       # open http://localhost:7860
-```
-
-Or with Docker (serves on 7860):
-
-```bash
-docker build -t fran . && docker run -p 7860:7860 --env-file .env fran
-```
-
-Always `--dry-run` first — it parses the report and prints precursor / run / protein-group counts
-without writing, so you can check them against your search engine's own summary before committing.
-
-[INSTALL.md](INSTALL.md) walks through each step, including per-engine ingest commands (Spectronaut
-takes a report *file*, not a directory) and a verification pass. **Read §9 (Security) before
-exposing an instance to anyone.**
-
-## What you can browse
-
-- **Overview** — live counts, species, platform, engine and charge distributions, an RT×IM
-  density map, and recently ingested searches. Auto-refreshes as the corpus grows.
-- **Search** — peptide (substring or exact, trigram-indexed), protein group, or gene.
-- **Peptide / precursor view** — modified forms (ProForma) × charge, per-run RT / 1/K₀ / m/z /
-  q-value / intensity, predicted flyability, cross-engine consensus.
-- **Protein view** — observed peptides, per-search and per-run intensity, sequence coverage.
-- **Cross-engine comparison** (`#/engines`) — for any raw file searched by more than one
-  engine: agreement at precursor / peptide / protein level, quantitative correlation, and the
-  peptides each engine claims alone.
-- **Ion-mobility showcase** — full-screen RT × 1/K₀ scatter, coloured by charge.
-- **MCP endpoint** — the corpus as a tool an AI agent can query.
-
 ## Training on real data, not predictions
 
 Most deep-learning work in proteomics is trained on **predicted** fragment intensities, or on
@@ -169,11 +179,12 @@ scale that is usually only available inside a vendor:
 
 | Lane | Contents |
 |---|---|
-| **Spectrum lane** | 1,545 datasets · **351,567,481** precursors · **2,084,278,701** annotated fragments |
-| **XIC lane** | **3,511,456** precursors · **37,686,542** chromatogram traces |
+| **Spectrum lane** | observed MS2 spectra with annotated fragments, hundreds of millions of precursors |
+| **XIC lane** | millions of precursors with their measured chromatogram traces |
 
-Spread across **20,993 runs**, **114 organisms** and both major DIA platforms — timsTOF (13,708 runs)
-and Orbitrap (7,285) — so a model trained on it is not learning one instrument's quirks.
+Spread across tens of thousands of runs, over a hundred organisms and both major DIA platforms —
+timsTOF and Orbitrap — so a model trained on it is not learning one instrument's quirks. (Exact lane
+counts change as ingest proceeds; the live site shows the current corpus totals.)
 
 **Measured and predicted sit in the same row.** Each precursor carries `frg_measured_relint`
 *and* `frg_predicted_relint`, `ms1_iso_rel_measured` *and* `ms1_iso_rel_predicted`, `rt` *and*
@@ -193,7 +204,7 @@ columnar, versioned and random-access, the same move `depthcharge`/Casanovo made
 data. Bulk traces in PostgreSQL cost roughly 6.1 KB/row, so the dog chromatogram set alone would be
 ~22 GB there against ~13 GB as Lance. The database keeps the **registry**: every dataset is recorded
 with a content md5 and row counts, so a lost or corrupted dataset is *detectable* and re-derivable
-from the archived reports rather than quietly wrong. 1,545 datasets have been verified against those
+from the archived reports rather than quietly wrong. Every dataset is verified against those
 checksums.
 
 > ### ⚠️ Read this before training on it
@@ -310,7 +321,7 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 | Cross-engine comparison page | ✅ shipped | v0.18.0, pairwise per raw file |
 | Installable schema + install guide | ✅ shipped | container-verified against empty PG 16 |
 | MCP endpoint | ✅ shipped | rate-limited |
-| Spectrum lane (observed MS2) | ✅ shipped | Lance, 1,553 datasets verified |
+| Spectrum lane (observed MS2) | ✅ shipped | Lance, datasets verified against checksums |
 | XIC lane — Spectronaut | ✅ shipped | from `.xic.db` |
 | XIC lane — DIA-NN | 🟡 in progress | adapter written + tested; traces being copied over |
 | XIC lane — FragPipe | ❌ not possible today | FragPipe's bundled DIA-NN runs without `--xic` |
@@ -339,7 +350,6 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 | [INSTALL.md](INSTALL.md) | Stand up your own instance, step by step |
 | [FEDERATION.md](FEDERATION.md) | Connect your node to other FRANs |
 | [FEDERATION_DESIGN.md](FEDERATION_DESIGN.md) | Why federation works the way it does |
-| [FRAN_ANALYST_GUIDE.md](FRAN_ANALYST_GUIDE.md) | Using FRAN as a working analyst |
 | [STORAGE_DESIGN.md](STORAGE_DESIGN.md) | Lance lanes, and what lives where |
 | [LANCE_PRIORS_AND_XIC_SPEC.md](LANCE_PRIORS_AND_XIC_SPEC.md) | Chromatogram storage spec |
 | [AGENTS.md](AGENTS.md) | Conventions for agents working in this repo |
@@ -358,6 +368,17 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 Issues and pull requests welcome. If you are adding an ingest adapter for another engine, the
 existing ones live in `ingest/` and each is a `_records()` dispatch plus a version detector —
 `ingest/radiant_to_corpus.py` is the smallest complete example.
+
+## How to cite
+
+If FRAN helps your work, please cite the repository (see [CITATION.cff](CITATION.cff)):
+
+> Phinney, Brett Stanley. *FRAN — Fragment Reference & ANnotation.* UC Davis Proteomics Core. https://github.com/bsphinney/FRAN
+
+## Contact / issues
+
+Questions, bug reports and feature requests: [GitHub issues](https://github.com/bsphinney/FRAN/issues).
+Licensing and other enquiries: bsphinney@ucdavis.edu. For security problems, see [SECURITY.md](SECURITY.md) and do not open a public issue.
 
 ## License
 

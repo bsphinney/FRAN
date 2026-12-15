@@ -63,7 +63,7 @@ DEFAULT_ROOTS = [
 ]
 # /quobyte/proteomics-grp/brett WAS a root until 2026-09-08. It is a personal working directory,
 # and scanning it returns 72 candidates that are overwhelmingly experiments rather than customer
-# searches: 13 parameter-sweep variants of ONE dataset under siegel_glp1_2026-08-12/diag/
+# searches: 13 parameter-sweep variants of ONE dataset under example_study_2026-08-12/diag/
 # (ms2_40_ms1_7, ms2_50_ms1_10, ...), engine-tuning runs under radiant_orbitrap/, teaching data
 # under short_course_data/, plus engine_comparison/ and fran_species_proof/. Ingesting those as
 # distinct searches would corrupt every corpus count the same way STAN's QC runs would.

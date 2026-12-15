@@ -27,7 +27,7 @@ also across the entire FRAN corpus"*.
 | `intensity` | the value — **use this one**, see (g); `normalized_intensity` exists for only 4% of searches |
 | `n_unique_peptides`, `n_precursors`, `pg_q_value`, `is_contaminant` | per-cell detail |
 
-For `PROT_0793_search_mouse` (`8221f5fc-492e-5c9d-a08d-542cfdb48791`): **480,123 rows, 6,388
+For `PROT_0000_search_mouse` (`8221f5fc-492e-5c9d-a08d-542cfdb48791`): **480,123 rows, 6,388
 proteins × 222 samples, every intensity non-null**. Top proteins by sample-presence are Alb, Mup2,
 Fabp1, Eef1a2, Cps1, Bhmt — a coherent mouse liver profile, so the numbers are real, not artefacts.
 
@@ -103,7 +103,7 @@ The gene-level *global* distribution is still singleton-heavy — median 2, 40% 
 `[1,1,1,2,2,3,3,5,16]` — which by the criterion originally written here would have CUT the feature.
 That criterion was measuring the wrong denominator. The heatmap never colours the global corpus; it
 colours ~50 real proteins from one search. Measured on the rows that would actually be shown (top-50
-by CV, `PROT_0793_search_mouse`):
+by CV, `PROT_0000_search_mouse`):
 
     reach:      min 2   median 114.5   max 591
     seen-in-1:  0 of 50
@@ -136,7 +136,7 @@ must never colour as "seen in 0 searches"** — absence and zero are different, 
 
 ### 1b. What the interactive mockup changed (2026-09-09, real data on screen)
 
-A mockup was built against the live `PROT_0793_search_mouse` data and iterated with Brett. EIGHT
+A mockup was built against the live `PROT_0000_search_mouse` data and iterated with Brett. EIGHT
 things were wrong in the design above and are corrected here. Every one was invisible on paper, and
 none was found by reasoning — each came from putting real data on screen and looking at it.
 
@@ -194,7 +194,7 @@ that modified form or only the corpus did.
 
 **(g) USE `intensity`, NOT `normalized_intensity`. This one decides whether the feature works at
 all.** Everything above was prototyped on `normalized_intensity` because
-`PROT_0793_search_mouse` has it fully populated. Corpus-wide it is nearly absent:
+`PROT_0000_search_mouse` has it fully populated. Corpus-wide it is nearly absent:
 
     searches with protein rows           2,086
       with normalized_intensity             75   (4%)
@@ -364,7 +364,7 @@ GET /api/protein/{pg}/coverage?search_id=…      (search_id optional; omitted =
   paste the FAIL, restore, and end each teeth-proof with `git diff` showing a clean restore —
   a restore that dropped half a WHERE clause shipped green on this very branch.
 - **Performance is a requirement, not a footnote.** The panel loads on a page that already renders
-  200 runs. The matrix query must be measured on `PROT_0793_search_mouse` (the largest search in the
+  200 runs. The matrix query must be measured on `PROT_0000_search_mouse` (the largest search in the
   corpus: 222 samples, 6,388 proteins) and its time reported, not assumed.
 
 ## Deliberately out of scope

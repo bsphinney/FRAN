@@ -1,6 +1,6 @@
 """DEV-ONLY screenshot harness. Monkeypatches the DB layer with schema-accurate
 mock rows so we can preview the populated UI without the live PG Farm credential.
-NOT part of the deployed app. Run: python dev_mock_preview.py  (serves :7862)
+NOT part of the deployed app. Run from the repo root: PYTHONPATH=. python docs/internal/dev_mock_preview.py  (serves :7862)
 Mock magnitudes mirror the documented live corpus (~2.7M precursors)."""
 import random, math, sys
 sys.path.insert(0, ".")
