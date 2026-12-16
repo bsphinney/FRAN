@@ -17,6 +17,8 @@ CASES = {
     "poly(I:C) sera": ["serum"], "plasmid prep": [], "bone marrow": ["bone marrow"],
     "Cat-blood-95": ["blood (fraction not stated)"], "cat-bloodcell-pilot": ["blood cells"],
     "K562_std": ["cell line"], "U2OS": ["cell line"], "liver and brain": ["brain", "liver"], "Bat Plate 3": [],
+    "plasma membrane fraction": [], "Hela_50ng_S4-A1.d": ["cell line"], "Horse-lungLavage": ["lung lavage fluid"], "horsMucosa_plasma": ["plasma", "stomach"],
+    "brain tumor cell lines": ["brain", "cell line"], "EV samples": ["extracellular vesicles"],
 }
 
 
@@ -42,6 +44,19 @@ def test_plate_list_does_not_label_the_whole_plate():
     assert R.submission_tissues({"s"}, text) == {}
     assert list(R.submission_tissues({"t"}, text)) == ["plasma"]
     assert R.submission_tissues({"s", "t"}, text) == {}
+    assert R.submission_tissues({"u"}, {"u": ["", "Hel 50 100spd / Hela 50ng / A1 809"]}) == {}
+
+
+def test_curated_fact_beats_a_wrong_file_name():
+    facts = ({}, [(R.re.compile("plate4"), R.re.compile("Tadarida"), {"tissue": "plasma"})])
+    assert R.curated("x", "Tadarida brasiliensis", "plate4 poly(I:C) sera", facts)["tissue"] == "plasma"
+    assert R.curated("x", "Felis catus", "plate4", facts) is None
+    assert R.NO_SAMPLE.search("Blank_S1-A1_1_99") and not R.NO_SAMPLE.search("CatPlas_10")
+
+
+def test_bare_blood_does_not_contradict_blood_cells():
+    r = R.resolve({"search name": {R.VAGUE: "blood"}, "folder": {"blood cells": "bloodcell"}})
+    assert r[:2] == ("resolved", "blood cells")
 
 
 def test_weekly_failure_survives_later_green_runs():
