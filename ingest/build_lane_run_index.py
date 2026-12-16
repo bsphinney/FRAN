@@ -1,6 +1,6 @@
 r"""build_lane_run_index.py — the missing join between the Lance lane and the run dimension.
 
-THE PROBLEM (IMPLEMENTATION_PLAN.md §1.3). `STORAGE_DESIGN.md`'s core requirement is "select
+THE PROBLEM (docs/internal/IMPLEMENTATION_PLAN.md §1.3). `STORAGE_DESIGN.md`'s core requirement is "select
 comparable runs, then aggregate". That cannot be expressed today at any level:
 
   * Lance datasets are one per SEARCH, not per run. Run identity survives only as `run` / `raw_path`

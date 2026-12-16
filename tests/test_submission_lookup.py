@@ -1,6 +1,6 @@
 """A submission number must reach the submission page.
 
-PROT_0793 is ProtiFi LLC. Before this change the only way to reach it was its hex id
+PROT_0000 stands in for a submission from an external company. Before this change the only way to reach it was its hex id
 (1ed8b74497e4), which nobody has in hand.
 
 Run:  python tests/test_submission_lookup.py
@@ -71,10 +71,10 @@ check("a separator variant ('prot-804') still finds PROT_0804 through the subs-q
       any(x.get("kind") == "submission" and x.get("internal_id") == "PROT_0804" for x in r3b.get("rows") or []),
       f'rows={[(x.get("kind"), x.get("internal_id")) for x in r3b.get("rows") or []]}')
 
-# PROT_0793 is a poor witness for the provenance-side co.internal_id match: its two "linked"
+# PROT_0000 is a poor witness for the provenance-side co.internal_id match: its two "linked"
 # searches actually have p.coreomics_submission_id = NULL (linkage_status='unlinked') and only
-# surface because p.real_search_name literally contains the substring "PROT_0793" — a
-# pre-existing clause unrelated to this change. So PROT_0793 alone cannot prove the
+# surface because p.real_search_name literally contains the substring "PROT_0000" — a
+# pre-existing clause unrelated to this change. So PROT_0000 alone cannot prove the
 # `co.internal_id` provenance clause does anything. PROT_0652 (hex 652c08d115d8) is a genuine
 # FK-linked witness: 6 searches with p.coreomics_submission_id actually set to its hex id.
 # Reaching those 6 real search rows (not a bare submission stub) by number, through the
@@ -214,10 +214,10 @@ check("filtering by bare number works",
       [s.get("internal_id") for s in (P.get("submissions") or [])][:5])
 
 # A bare number cannot discriminate whether `OR co.internal_id = %(ref)s` does anything:
-# internal_id is literally "PROT_" + the zero-padded number, so "0793" is already a *substring*
-# of "PROT_0793" and `co.internal_id ILIKE %(like)s` matches it on its own — the check above
+# internal_id is literally "PROT_" + the zero-padded number, so "0000" is already a *substring*
+# of "PROT_0000" and `co.internal_id ILIKE %(like)s` matches it on its own — the check above
 # would pass even with the ref-equality arm deleted. A separator/case variant like "prot-793" is
-# NOT a substring of "PROT_0793" (the "-" vs "_" and the missing zero-pad break ILIKE), so it can
+# NOT a substring of "PROT_0000" (the "-" vs "_" and the missing zero-pad break ILIKE), so it can
 # only be found through normalize_submission_ref -> co.internal_id = %(ref)s. This is the arm
 # that makes Task 1's normalize_submission_ref actually do something inside this query — do not
 # "simplify" this back to a bare-number check; that would silently delete the coverage.
@@ -226,12 +226,12 @@ check("filtering by a normalized ref (separator variant) works",
       any((s.get("internal_id") == "PROT_0793") for s in R.get("submissions") or []),
       [s.get("internal_id") for s in (R.get("submissions") or [])][:5])
 
-# PROT_0793 is a poor witness for n_searches: its two "linked" searches actually carry
+# PROT_0000 is a poor witness for n_searches: its two "linked" searches actually carry
 # p.coreomics_submission_id = NULL (linkage_status='unlinked') and only appear under it via a
 # real_search_name substring match (see the block above) — so a correct FK-joined n_searches is
-# 0 for PROT_0793. PROT_0652 (hex 652c08d115d8) is the proven FK-linked witness: 6 searches with
+# 0 for PROT_0000. PROT_0652 (hex 652c08d115d8) is the proven FK-linked witness: 6 searches with
 # p.coreomics_submission_id actually set to its hex id. Use PROT_0652 here so a future reader
-# does not "simplify" this back to PROT_0793.
+# does not "simplify" this back to PROT_0000.
 S652 = queries.internal_submissions(q="0652", limit=25)
 sub652 = next((s for s in (S652.get("submissions") or []) if s.get("internal_id") == "PROT_0652"), {})
 check("PROT_0652 is present via q=0652",

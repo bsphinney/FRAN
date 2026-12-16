@@ -3,7 +3,7 @@
 > `.github/workflows/deploy.yml`. The HF metadata header was removed from `README.md` (GitHub cannot
 > hide YAML frontmatter, so it rendered as a table above the README).
 >
-> This file is kept for history. To self-host, see [INSTALL.md](INSTALL.md) — the `Dockerfile` still
+> This file is kept for history. To self-host, see [INSTALL.md](../../INSTALL.md) — the `Dockerfile` still
 > works and is what `docker run -p 7860:7860` in that guide uses.
 
 # Push to Hugging Face Spaces
@@ -34,7 +34,7 @@ git init && git add -A && git commit -m "DE-LIMP Corpus Browser v0"
 git remote add hf https://huggingface.co/spaces/<your-user>/delimp-corpus-browser
 git push hf main          # paste your HF token as the password when prompted
 ```
-(Use `dev_mock_preview.py` is dev-only; harmless to ship but you can delete it.)
+(Use `docs/internal/dev_mock_preview.py` is dev-only; harmless to ship but you can delete it.)
 
 ## 4. Verify
 The Space builds the Dockerfile and serves on 7860. Open it; the dashboard should

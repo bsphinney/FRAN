@@ -2370,7 +2370,7 @@ def internal_people_search(q: str, limit: int = 80) -> dict[str, Any]:
     term = (q or "").strip()
     if len(term) < 2:
         return {"q": term, "total": 0, "rows": []}
-    ref = normalize_submission_ref(term)          # '0793' -> 'PROT_0793', else None
+    ref = normalize_submission_ref(term)          # '0123' -> 'PROT_0123', else None
     like = f"%{term}%"
     rows = query(
         """
@@ -2428,10 +2428,10 @@ _SUB_REF = re.compile(r"^\s*(?:prot[_-]?)?(\d{1,4})\s*$", re.I)
 
 
 def normalize_submission_ref(ref: str) -> str | None:
-    """'0793' / '793' / 'prot_0793' -> 'PROT_0793'. Anything else -> None.
+    """'0123' / '123' / 'prot_0123' -> 'PROT_0123'. Anything else -> None.
 
     Submission numbers are what people actually have in hand — they appear on the folder
-    (PROT_0793), in the CoreOmics UI and in conversation. The hex submission_id is the join key
+    (PROT_0123), in the CoreOmics UI and in conversation. The hex submission_id is the join key
     everywhere else and nobody quotes it. Note a hex id like '1ed8b74497e4' must NOT match: it can
     contain digits, and silently reading it as a number would resolve the wrong submission.
 
@@ -2564,7 +2564,7 @@ def internal_lab(pi: str) -> dict[str, Any]:
     FRAN search behind them (submission-linked OR person-resolved). Drill path: people-search ->
     lab -> submission -> search.
 
-    CoreOmics pi_last_name is messy ("Dr. Palczewski Lab", full lab strings), so we match on the
+    CoreOmics pi_last_name is messy ("Dr. Smith Lab", full lab strings), so we match on the
     identity TOKENS of the passed name (alpha tokens >=4 chars, minus stopwords) as substrings of
     pi_last_name / submitter_last_name / customer_contact / provenance pi-hint — not exact equality."""
     name = (pi or "").strip()
@@ -4953,7 +4953,7 @@ def _search_protein_matrix(search_id: str, mode: str, limit: int,
     # ordering — "acquisition order makes batch drift visible as vertical bands" — holds only where
     # raw_files.acquisition_date exists, and the plan explicitly asked the implementer to report how
     # many of the fixture's samples carry one "rather than claiming the ordering works". Measured
-    # 2026-09-10: 0 of 222 on the flagship (PROT_0793_search_mouse), against 20,026 of 23,387 (86%)
+    # 2026-09-10: 0 of 222 on the flagship search, against 20,026 of 23,387 (86%)
     # corpus-wide. So on that search the sort silently collapses to filename order and a vertical
     # band means nothing about batch drift. Ship the count so the UI can say which order the reader
     # is actually looking at instead of asserting one the data cannot support.

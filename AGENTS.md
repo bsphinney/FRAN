@@ -63,7 +63,7 @@ docker run --rm -p 7860:7860 -e DELIMP_PG_PASSWORD="<token>" fran
 ```
 
 ## Deploying to a Hugging Face Space
-See `DEPLOY_HF.md`. Set the credential as a **Space Secret** named `DELIMP_PG_PASSWORD` (not a
+See `docs/archive/DEPLOY_HF.md`. Set the credential as a **Space Secret** named `DELIMP_PG_PASSWORD` (not a
 plain Variable). Read the public-hosting security note in `README.md` first — do not ship the
 broad live service-account token to a *public* Space without choosing a read-only role or a
 snapshot DB.

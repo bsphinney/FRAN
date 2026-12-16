@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **USE `intensity`, NOT `normalized_intensity`.** Measured 2026-09-09: `normalized_intensity` is populated for **75 of 2,086 searches (4%)**; `intensity` for **2,084 (100%)**. A panel keyed on the normalized column renders for 4% of searches and is blank for the rest, while looking perfect on `PROT_0793_search_mouse`, which has both. If you add any ranking or colour that reads a column, state which column and check it against this fact.
+- **USE `intensity`, NOT `normalized_intensity`.** Measured 2026-09-09: `normalized_intensity` is populated for **75 of 2,086 searches (4%)**; `intensity` for **2,084 (100%)**. A panel keyed on the normalized column renders for 4% of searches and is blank for the rest, while looking perfect on `PROT_0000_search_mouse`, which has both. If you add any ranking or colour that reads a column, state which column and check it against this fact.
 - **Corpus reach is keyed on `upper(gene)`, never on `protein_group` and never case-sensitively.** Measured: 47% of `protein_group` strings are seen in exactly one search (they vary between FASTAs); and `Aldoa`=278 vs `ALDOA`=1,278, `Actb`=93 vs `ACTB`=1,007, `Calm1`=1 vs `CALM1`=30, because symbols are capitalised per species.
 - **Every ranking applies a presence floor of `>= 0.2 * n_samples`.** Without it `Or6c75` (1 of 222 samples, 85.4 billion mean intensity) outranks albumin (219 samples).
 - **Absence is never zero.** A protein with no reach row renders "not computed", never "seen in 0 searches". A (protein, sample) pair with no row renders "not identified", never 0.
@@ -328,7 +328,7 @@ search_protein_matrix(search_id: str, mode: str = "cv", limit: int = 50) -> dict
 ```python
 """search_protein_matrix — the heatmap's data.
 
-Fixture: PROT_0793_search_mouse, 8221f5fc-492e-5c9d-a08d-542cfdb48791 — 480,123 rows,
+Fixture: PROT_0000_search_mouse, 8221f5fc-492e-5c9d-a08d-542cfdb48791 — 480,123 rows,
 6,388 proteins x 222 samples, every intensity populated. The largest search in the corpus.
 
 Run:  DELIMP_PG_TOKEN_FILE=/Users/brettphinney/.pgfarm_token python3 tests/test_search_matrix.py
@@ -647,7 +647,7 @@ git commit -m "site: GET /api/search/{id}/matrix"
 """Coverage gains an optional search scope — WITHOUT changing its unscoped behaviour.
 
 Fixtures measured 2026-09-09 against the live endpoint:
-  Fabp1  P12710  127 aa  38 corpus peptides, 20 in PROT_0793_search_mouse, 18 corpus-only
+  Fabp1  P12710  127 aa  38 corpus peptides, 20 in PROT_0000_search_mouse, 18 corpus-only
   Mup2   P11589  180 aa  26 corpus peptides, 22 here, 4 corpus-only
 
 Run:  DELIMP_PG_TOKEN_FILE=/Users/brettphinney/.pgfarm_token python3 tests/test_coverage_scope.py

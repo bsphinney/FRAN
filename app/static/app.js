@@ -973,7 +973,7 @@ async function srTab(which){
   try{
     if(which==='people'){
       const d=await api(`/api/internal/people_search?q=${encodeURIComponent(q)}&limit=100`);
-      if(!d.rows||!d.rows.length){ body.innerHTML=empty('No PI, submitter, submission number, or institute matches. Try a surname (e.g. "Palczewski") or a submission number.'); return; }
+      if(!d.rows||!d.rows.length){ body.innerHTML=empty('No PI, submitter, submission number, or institute matches. Try a surname (e.g. "Smith") or a submission number.'); return; }
       body.innerHTML=`<div class="text-xs text-slate-500 mb-3">${fmt(d.total)} matches by PI · submitter · submission · institute (confidential)</div>`+table(
         ['Search','CoreOmics PI · institute','Submission','Engine','Precursors'],
         d.rows.map(r=>{

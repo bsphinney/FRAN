@@ -4,8 +4,8 @@ CoreOmics API.
 WHY THIS EXISTS. The cache was populated ONCE, on 2026-06-17, and nothing refreshed it after.
 Every one of its 4,408 rows carries the same `imported_at` and the same `source_export`, there was
 no importer anywhere in version control, and no cron referenced it. By 2026-09-08 it had drifted 83
-days: it stopped at PROT_0724 while CoreOmics was at PROT_0804, so submission PROT_0793 -- ProtiFi
-LLC -- simply did not exist as far as FRAN was concerned. A snapshot that looks like an integration
+days: it stopped at PROT_0724 while CoreOmics was at PROT_0804, so submission PROT_0000 -- an external
+company -- simply did not exist as far as FRAN was concerned. A snapshot that looks like an integration
 is worse than no integration, because nothing about it announces that it is stale.
 
 That is the same failure shape as delimp_spectrum_regen_queue (one requested_at, one shot, never

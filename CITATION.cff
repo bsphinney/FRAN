@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use FRAN, please cite it as below."
+title: "FRAN — Fragment Reference & ANnotation"
+type: software
+authors:
+  - family-names: Phinney
+    given-names: Brett Stanley
+    affiliation: "UC Davis Proteomics Core"
+repository-code: "https://github.com/bsphinney/FRAN"
+url: "https://fran.stan-proteomics.org"
+license: Other
+license-url: "https://github.com/bsphinney/FRAN/blob/main/LICENSE"

@@ -37,15 +37,15 @@ walked 1 directories under 1 root(s)
   spectronaut  /quobyte/proteomics-grp/brett
 ```
 
-The cost is silent. `/quobyte/proteomics-grp/brett/PROT_0793` holds two finished DIA-NN searches
+The cost is silent. `/quobyte/proteomics-grp/brett/PROT_0000` holds two finished DIA-NN searches
 (`search_hela/report.parquet`, `search_mouse/report.parquet`, created 2026-09-03/04) and has zero
 rows in `delimp_searches`. Scanned directly they are found immediately:
 
 ```
-$ find_uningested.py --roots /quobyte/proteomics-grp/brett/PROT_0793
+$ find_uningested.py --roots /quobyte/proteomics-grp/brett/PROT_0000
 walked 14 directories under 1 root(s)
-  diann  /quobyte/proteomics-grp/brett/PROT_0793/search_hela
-  diann  /quobyte/proteomics-grp/brett/PROT_0793/search_mouse
+  diann  /quobyte/proteomics-grp/brett/PROT_0000/search_hela
+  diann  /quobyte/proteomics-grp/brett/PROT_0000/search_mouse
 ```
 
 So the searches are perfectly ingestable; the cron simply cannot see them.
@@ -225,8 +225,8 @@ A bad registration fails in front of the person making it.
    owned by `brettsp`.
 2. Ship `fran_queue.py` and patch `auto_ingest.py`; deploy both to
    `/quobyte/proteomics-grp/brett/glendon/fran_ingest/` (a loose scp copy, not a checkout).
-3. Backfill the known stranded work as the first real rows: `PROT_0793/search_hela`,
-   `PROT_0793/search_mouse`, and the two `incoming/` Gallegos searches.
+3. Backfill the known stranded work as the first real rows: `PROT_0000/search_hela`,
+   `PROT_0000/search_mouse`, and the two `incoming/` Gallegos searches.
 4. Tell the other Claude sessions the `add` contract.
 
 ## Related work, deliberately out of scope

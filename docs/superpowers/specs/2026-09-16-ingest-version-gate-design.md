@@ -155,4 +155,4 @@ scp ingest/corpus_ingest.py ingest/spectronaut_to_corpus.py ingest/versions.py \
 `versions.py` and `xic_lance.py` must move **together** if either moves — 1.2.0 declares the
 streamed `dataset_md5` that `xic_lance.py` implements. **Do not copy `sne_xic_ingest.py`** in either
 direction: the share holds `iter_record_batches` / `_meas_quant` / `_upsert_xic`, the RAM-bounded
-path that exists because the whole-table version OOM-killed the 224-run PROT_0793 lane at 48 GB.
+path that exists because the whole-table version OOM-killed the 224-run PROT_0000 lane at 48 GB.

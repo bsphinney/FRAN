@@ -18,7 +18,7 @@ here is wrong, that test fails.
 | **PostgreSQL** | 14 or newer (16 is what we run and test against). `gen_random_uuid()` and `gen_random_bytes()` are used, both built in since PG 13. |
 | **Python** | 3.11+ |
 | **A DIA search result** | DIA-NN `report.parquet`/`report.tsv`, or a Spectronaut report. You need at least one to have anything to browse. |
-| **Disk** | The corpus is precursor-level and grows fast: budget roughly **475 bytes per precursor including indexes**. A 3.5M-precursor search is ~1.7 GB. Our 416M-precursor corpus is 203 GB, ~90% of it one table. |
+| **Disk** | The corpus is precursor-level and grows fast: budget roughly **475 bytes per precursor including indexes**. A 3.5M-precursor search is ~1.7 GB. At an earlier size, our ~416M-precursor corpus was about 203 GB, ~90% of it one table (it has since grown to over 1 billion precursors; budget from the 475 bytes/precursor figure above). |
 
 ## 1. Get the code
 
