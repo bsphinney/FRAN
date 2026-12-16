@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, queries
+from . import db, queries, validate
 from .mcp_server import build_mcp_app, mcp_lifespan
 from .mcp_server_auth import build_mcp_auth_app, mcp_auth_lifespan
 
@@ -47,7 +47,7 @@ def _build_sha() -> str | None:
 
 BUILD_SHA = _build_sha()
 
-APP_VERSION = "0.27.0"  # 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
+APP_VERSION = "0.27.1"  # 0.27.1: security response headers (CSP, HSTS, nosniff, referrer, permissions), SRI on Chart.js; routes that call outside services validate input (400) and their caches are bounded. 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
                         #         on every peptide — intensity_log2 has no writer and is entirely
                         #         NULL corpus-wide, so the log is now derived from `intensity`.
                         # 0.18.0: cross-engine comparison page (#engines) — agreement funnel,
@@ -310,6 +310,72 @@ async def _auth_mw(request: Request, call_next):
     return await call_next(request)
 
 
+# ---------------------------------------------------------------------------
+# Security response headers. A pure ASGI middleware (not @app.middleware): it only wraps `send`, so it
+# never buffers a body, which keeps the streamed /mcp responses streaming, and it covers the mounted
+# sub-apps, static files and the 429 the auth middleware returns. Registered AFTER _auth_mw, so it is
+# the outermost layer. It changes headers only; it reads no request state.
+#
+# CSP sources, each tied to something the pages really load (see index.html / qc.html / app.js):
+#   script-src  'unsafe-inline'  inline <script> blocks (tailwind.config, page boot) and onclick= handlers
+#               cdn.tailwindcss.com (Tailwind play CDN)   cdn.jsdelivr.net (Chart.js)
+#   style-src   'unsafe-inline'  the play CDN injects <style> at runtime and the pages use style=""
+#               fonts.googleapis.com (Inter / JetBrains Mono stylesheet)
+#   font-src    fonts.gstatic.com (the font files that stylesheet points at)
+#   img-src     'self' data: blob: https:  wiki thumbnails (upload.wikimedia.org) and PI profile photos
+#               (an arbitrary https host stored in the DB), so any https image
+#   connect-src 'self'  every fetch() goes to this origin; export downloads are blob: URLs on an <a>
+# /docs and /redoc (FastAPI defaults) load their UI from cdn.jsdelivr.net and Redoc runs a blob: worker.
+# ---------------------------------------------------------------------------
+_CSP = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self'",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'self'",
+    "form-action 'self'",
+])
+_SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"strict-transport-security", b"max-age=31536000"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+]
+
+
+class _SecurityHeaders:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                have = {k.lower() for k, _ in headers}
+                for k, v in _SECURITY_HEADERS:
+                    if k not in have:
+                        headers.append((k, v))
+                ctype = next((v for k, v in headers if k.lower() == b"content-type"), b"")
+                if ctype.lower().startswith(b"text/html") and b"content-security-policy" not in have:
+                    headers.append((b"content-security-policy", _CSP.encode()))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send)
+
+
+app.add_middleware(_SecurityHeaders)
+
+
 # Requests per minute to /api/* from one address with no key, and from one approved key. Core staff
 # (full tier) are not limited. The anonymous figure is sized for a CLASSROOM behind one address: a
 # page view fires roughly 3-15 /api calls, so 30 people clicking together stay under 600, while a
@@ -338,6 +404,14 @@ def _api_rate_check(request: Request):
         status_code=429, headers={"Retry-After": "60"},
         content={"detail": ("Too many requests. Automated or bulk use of the FRAN API is by approval; "
                             "contact the UC Davis Proteomics Core for an access key.")})
+
+
+def _bad(check, value):
+    """Run a validate.* check; a rejected value is a client error (400), raised BEFORE any outside call."""
+    try:
+        return check(value)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 def ok(data):
@@ -887,6 +961,7 @@ def api_search_species(q: str, limit: int = 60):
 def api_protein_summary(protein_group: str):
     """Rich human-readable protein summary (function/location/interactions/links/trivia)."""
     from . import annotation
+    _bad(validate.accession, protein_group)
     acc = protein_group.split(";")[0].strip()
     return ok({"summary": annotation.protein_summary(acc)})
 
@@ -898,6 +973,7 @@ def api_protein_card(protein_group: str):
     flair, + Wikipedia blurb/image and UniProt/AlphaFold links. Before the catch-all so /card isn't eaten."""
     import re as _re
     from . import annotation
+    _bad(validate.accession, protein_group)
     stats = queries.protein_card_stats(protein_group)
     # strip contaminant prefixes (cRAP-/Cont_) so UniProt/AlphaFold links resolve, not 404
     acc = annotation.clean_accession(protein_group.split(";")[0].strip())
@@ -936,6 +1012,7 @@ def api_protein_coverage(protein_group: str, search_id: str | None = None):
     the caller a different shape than it asked for (the same class of bug the scoped cache key
     exists to prevent)."""
     from . import coverage as cov
+    _bad(validate.accession, protein_group)
     if search_id is not None:
         try:
             uuid.UUID(search_id)
@@ -970,6 +1047,7 @@ def api_protein_coverage(protein_group: str, search_id: str | None = None):
 def api_protein(protein_group: str):
     from . import coverage as cov
 
+    _bad(validate.accession, protein_group)
     res = queries.protein_detail(protein_group)
     if not res["summary"]:
         raise HTTPException(404, "Protein group not found.")
@@ -1006,6 +1084,7 @@ def api_protein(protein_group: str):
 def api_peptide_lca(stripped_seq: str):
     """Taxonomic LCA of the peptide across UniProt (Unipept pept2lca)."""
     from . import lca as lca_mod
+    _bad(validate.peptide, stripped_seq)
     return ok({"lca": lca_mod.peptide_lca(stripped_seq)})
 
 
@@ -1014,6 +1093,7 @@ def api_peptide_proteins(stripped_seq: str):
     """All UniProt proteins containing this peptide across all taxa (homologues),
     grouped by organism — Unipept pept2prot."""
     from . import lca as lca_mod
+    _bad(validate.peptide, stripped_seq)
     return ok({"proteins": lca_mod.peptide_proteins(stripped_seq)})
 
 
@@ -1021,6 +1101,7 @@ def api_peptide_proteins(stripped_seq: str):
 def api_gene_summary(gene: str):
     """Plain-language gene identity + biologist resource links (UniProt/GeneCards/HPA/GTEx...)."""
     from . import annotation
+    _bad(validate.gene, gene)
     return ok({"summary": annotation.gene_summary(gene)})
 
 
@@ -1122,6 +1203,7 @@ def api_wiki(title: str = Query(...)):
     """Cached Wikipedia summary (extract + image + url) for fun facts — used by the species page
     (pass common or scientific name). Returns {wiki: null} when there's no clean page."""
     from . import annotation
+    _bad(validate.wiki_title, title)
     return ok({"wiki": _safe(lambda: annotation.fetch_wikipedia(title), None)})
 
 
@@ -1158,6 +1240,8 @@ def api_peptide_predicted(stripped_seq: str, charge: int = 2, ce: float = 28.0):
     """Koina model-predicted fragment intensities (Prosit/AlphaPeptDeep/ms2pip) + the
     across-model average — to compare independent predictors with the search library."""
     from . import koina
+    _bad(validate.peptide, stripped_seq)
+    _bad(validate.collision_energy, ce)
     z = max(1, min(charge, 6))
     return ok({"predicted": koina.predict(stripped_seq, z, ce=ce),
                "search_library": queries.peptide_search_library(stripped_seq, z)})
@@ -1188,6 +1272,7 @@ def api_peptide_interference(stripped_seq: str):
 def api_peptide_summary(stripped_seq: str):
     """Plain-language identity/function of the peptide's protein(s)."""
     from . import annotation
+    _bad(validate.peptide, stripped_seq)
     return ok({"summary": annotation.peptide_summary(stripped_seq)})
 
 
@@ -1196,6 +1281,7 @@ def api_peptide_flyability(stripped_seq: str):
     """Predicted flyability (Koina PFly, pfly_2024_fine_tuned). Uses the precomputed corpus
     table when present, else scores this one peptide live. 0 = poor flyer, 1 = strong flyer;
     classes = the 4-class softmax (class 1 poor .. class 4 strong)."""
+    _bad(validate.peptide, stripped_seq)
     rec = queries.peptide_flyability(stripped_seq)
     if rec and rec.get("flyability") is not None:
         return ok({"flyability": rec["flyability"],

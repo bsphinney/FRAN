@@ -15,6 +15,9 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
+from . import validate
+from .boundedcache import BoundedCache
+
 # Wikipedia asks for a descriptive User-Agent with contact; a bare UA can be rate-limited/blocked
 # (which silently poisoned the wiki cache with None for EVERY organism). https://w.wiki/CX6
 _WIKI_UA = "FRAN-corpus/1.0 (https://fran.stan-proteomics.org; UC Davis Proteomics Core) python-urllib"
@@ -28,9 +31,10 @@ def clean_accession(acc: str) -> str:
     stripped = re.sub(r"^(crap|cont)[-_]?", "", a, flags=re.I)
     return stripped or a
 
-_cache: dict[str, dict | None] = {}
+# All the caches below are keyed by caller-typed text, so each is a bounded LRU (see boundedcache.py).
+_cache = BoundedCache(4096)
 _lock = threading.Lock()
-_wiki_cache: dict[str, tuple] = {}  # title -> (result_or_None, monotonic_ts)
+_wiki_cache = BoundedCache(2048)  # title -> (result_or_None, monotonic_ts)
 _wiki_lock = threading.Lock()
 
 
@@ -120,6 +124,10 @@ def fetch_wikipedia(title: str) -> dict | None:
     title = (title or "").strip()
     if not title:
         return None
+    try:
+        validate.wiki_title(title)
+    except ValueError:
+        return None          # over-long / control characters: no outbound call, no cache entry
     now = time.monotonic()
     with _wiki_lock:
         hit = _wiki_cache.get(title)
@@ -142,8 +150,8 @@ def fetch_wikipedia(title: str) -> dict | None:
 def fetch_uniprot_entry(acc: str) -> dict | None:
     # strip contaminant prefixes (cRAP-/Cont_) so 'cRAP-P02768' resolves to the real entry
     acc = clean_accession((acc or "").split(";")[0].strip())
-    if not acc:
-        return None
+    if not acc or not validate.accession_token(acc):
+        return None          # not URL-safe: never interpolated into the UniProt URL, never cached
     with _lock:
         if acc in _cache:
             return _cache[acc]
@@ -192,7 +200,7 @@ def fetch_uniprot_entry(acc: str) -> dict | None:
     return out
 
 
-_ortho_cache: dict[str, str | None] = {}
+_ortho_cache = BoundedCache(4096)
 _ortho_lock = threading.Lock()
 
 

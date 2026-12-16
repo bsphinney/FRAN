@@ -10,7 +10,10 @@ import threading
 import urllib.parse
 import urllib.request
 
-_cache: dict[str, dict | None] = {}
+from . import validate
+from .boundedcache import BoundedCache
+
+_cache = BoundedCache(4096)   # bounded LRU: keys are caller-typed
 _lock = threading.Lock()
 
 # Unipept's rank fields, coarse -> fine. NCBI renamed `superkingdom` to `domain`, and this list used
@@ -27,8 +30,10 @@ _RANKS = ["superkingdom", "domain", "realm", "kingdom", "subkingdom", "superphyl
 
 def peptide_lca(seq: str) -> dict | None:
     seq = (seq or "").strip().upper()
-    if not seq:
-        return None
+    try:
+        validate.peptide(seq)
+    except ValueError:
+        return None          # empty / not letters / too long: no outbound call, no cache entry
     with _lock:
         if seq in _cache:
             return _cache[seq]
@@ -58,7 +63,8 @@ def peptide_lca(seq: str) -> dict | None:
     return out
 
 
-_prot_cache: dict[str, dict | None] = {}
+# Values here are large (up to 80 organisms x 30 proteins), so the bound is smaller.
+_prot_cache = BoundedCache(512)
 _prot_lock = threading.Lock()
 
 
@@ -67,8 +73,10 @@ def peptide_proteins(seq: str, max_proteins: int = 3000) -> dict | None:
     (= the homologue set), via Unipept pept2prot. Grouped by organism. I/L equated.
     Cached. A conserved peptide can hit thousands of proteins -> capped + summarized."""
     seq = (seq or "").strip().upper()
-    if not seq:
-        return None
+    try:
+        validate.peptide(seq)
+    except ValueError:
+        return None          # empty / not letters / too long: no outbound call, no cache entry
     with _prot_lock:
         if seq in _prot_cache:
             return _prot_cache[seq]

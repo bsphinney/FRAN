@@ -79,6 +79,12 @@ jobs:
       - name: Access gate and rate limit (app/main.py, app/mcp_keys.py)
         run: python tests/test_access_gate.py
 
+      # Security response headers (CSP on HTML, HSTS, nosniff...), 400 on malformed input to the routes
+      # that call Koina / UniProt / NCBI / Unipept / Wikipedia (with no outbound call), and the LRU caps
+      # on the caches in front of them. Outbound functions are stubbed: no DB credential, no network.
+      - name: Headers, input validation, bounded caches (app/main.py, app/validate.py)
+        run: python tests/test_hardening.py
+
       - name: Ruff full lint (advisory -- 13 pre-existing cosmetic findings)
         continue-on-error: true
         run: ruff check app/ --no-cache --output-format github
