@@ -2359,6 +2359,55 @@ def internal_collaborator_searches(client: str) -> dict[str, Any]:
     return {"client": c, "n_searches": len(rows), "searches": rows}
 
 
+def internal_missing_sample_info(q: str = "", limit: int = 25, offset: int = 0) -> dict[str, Any]:
+    """PRIVATE: searches whose runs have no recorded tissue, most runs first, with the clues a person
+    needs to look the answer up (lab, project, contact, submission, dates, example file names).
+
+    "Missing" means tissue_name IS NULL. That includes microbes and other samples that have no tissue,
+    and runs where the sources disagree, so a row here is a question, not an error. A run used by two
+    searches is listed under both; `n_runs_missing` in the result counts each run once."""
+    term = (q or "").strip()
+    limit, offset = max(1, min(int(limit), 100)), max(0, int(offset))
+    like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    rows = query(
+        """
+        SELECT p.search_id, p.real_search_name, p.service_customer, p.client, p.pi, p.project,
+               p.customer_contact, co.internal_id AS submission, co.pi_last_name, co.submitter_last_name,
+               co.submitted_at::date AS submitted, g.n_runs, g.n_missing, g.example_files,
+               g.first_run, g.last_run, g.organisms,
+               COUNT(*) OVER () AS total_searches
+        FROM (SELECT s.search_id, COUNT(*) AS n_runs,
+                     COUNT(*) FILTER (WHERE m.tissue_name IS NULL) AS n_missing,
+                     (array_agg(r.raw_basename ORDER BY r.raw_basename)
+                        FILTER (WHERE m.tissue_name IS NULL))[1:8] AS example_files,
+                     MIN(r.acquisition_date)::date AS first_run, MAX(r.acquisition_date)::date AS last_run,
+                     array_remove(array_agg(DISTINCT m.organism_name), NULL) AS organisms
+              FROM search_raw_files s
+              LEFT JOIN raw_files r ON r.raw_path = s.raw_path
+              LEFT JOIN delimp_sample_metadata m ON m.raw_path = s.raw_path
+              GROUP BY s.search_id
+              HAVING COUNT(*) FILTER (WHERE m.tissue_name IS NULL) > 0) g
+        JOIN delimp_search_provenance p ON p.search_id = g.search_id
+        LEFT JOIN coreomics_submissions_cache co ON co.submission_id = p.coreomics_submission_id
+        WHERE %(term)s = '' OR concat_ws(' | ', p.real_search_name, p.service_customer, p.client, p.pi,
+              p.project, p.customer_contact, co.internal_id, co.pi_last_name, co.submitter_last_name,
+              array_to_string(g.example_files, ' ')) ILIKE %(like)s
+        ORDER BY g.n_missing DESC, p.real_search_name, p.search_id
+        LIMIT %(limit)s OFFSET %(offset)s
+        """,
+        {"term": term, "like": like, "limit": limit, "offset": offset},
+        tables=["search_raw_files", "raw_files", "delimp_sample_metadata",
+                "delimp_search_provenance", "coreomics_submissions_cache"],
+        timeout_ms=20000) or []
+    total = rows[0]["total_searches"] if rows else 0
+    for r in rows:
+        r.pop("total_searches", None)
+    n_missing = query("SELECT COUNT(*) AS n FROM delimp_sample_metadata WHERE tissue_name IS NULL",
+                      tables=["delimp_sample_metadata"], fetch="one", timeout_ms=8000) or {}
+    return {"q": term, "n_runs_missing": n_missing.get("n"), "total_searches": total,
+            "limit": limit, "offset": offset, "searches": rows}
+
+
 def internal_people_search(q: str, limit: int = 80) -> dict[str, Any]:
     """PRIVATE: find searches by the PEOPLE / LIMS identity behind them — CoreOmics PI name,
     submitter name, submission number, institute — plus the provenance path-hint (client / pi /
