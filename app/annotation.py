@@ -15,6 +15,9 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
+from . import validate
+from .boundedcache import BoundedCache
+
 # Wikipedia asks for a descriptive User-Agent with contact; a bare UA can be rate-limited/blocked
 # (which silently poisoned the wiki cache with None for EVERY organism). https://w.wiki/CX6
 _WIKI_UA = "FRAN-corpus/1.0 (https://fran.stan-proteomics.org; UC Davis Proteomics Core) python-urllib"
@@ -28,9 +31,10 @@ def clean_accession(acc: str) -> str:
     stripped = re.sub(r"^(crap|cont)[-_]?", "", a, flags=re.I)
     return stripped or a
 
-_cache: dict[str, dict | None] = {}
+# All the caches below are keyed by caller-typed text, so each is a bounded LRU (see boundedcache.py).
+_cache = BoundedCache(4096)
 _lock = threading.Lock()
-_wiki_cache: dict[str, tuple] = {}  # title -> (result_or_None, monotonic_ts)
+_wiki_cache = BoundedCache(2048)  # title -> (result_or_None, monotonic_ts)
 _wiki_lock = threading.Lock()
 
 
@@ -120,6 +124,10 @@ def fetch_wikipedia(title: str) -> dict | None:
     title = (title or "").strip()
     if not title:
         return None
+    try:
+        validate.wiki_title(title)
+    except ValueError:
+        return None          # over-long / control characters: no outbound call, no cache entry
     now = time.monotonic()
     with _wiki_lock:
         hit = _wiki_cache.get(title)
@@ -142,8 +150,8 @@ def fetch_wikipedia(title: str) -> dict | None:
 def fetch_uniprot_entry(acc: str) -> dict | None:
     # strip contaminant prefixes (cRAP-/Cont_) so 'cRAP-P02768' resolves to the real entry
     acc = clean_accession((acc or "").split(";")[0].strip())
-    if not acc:
-        return None
+    if not acc or not validate.accession_token(acc):
+        return None          # not URL-safe: never interpolated into the UniProt URL, never cached
     with _lock:
         if acc in _cache:
             return _cache[acc]
@@ -192,8 +200,32 @@ def fetch_uniprot_entry(acc: str) -> dict | None:
     return out
 
 
-_ortho_cache: dict[str, str | None] = {}
+_ortho_cache = BoundedCache(4096)
 _ortho_lock = threading.Lock()
+
+
+def _ortholog_queries(gene: str, pn: str) -> list[str]:
+    """UniProt search queries for a reviewed ortholog by gene and/or protein name, human first. Every
+    caller-supplied term goes in as a quoted phrase with backslash and double quote escaped, so a
+    value (gene names here can be "Na(+)/H(+)" or hold quotes) can never add clauses to the query. A
+    term that cannot be quoted safely is left out, and with no usable term there is no outside call."""
+    qs = []
+    gq = validate.uniprot_phrase(gene)
+    if gq and not gene.upper().startswith("LOC") and not gene.isdigit():
+        qs += [f"gene:{gq} AND reviewed:true AND organism_id:9606", f"gene:{gq} AND reviewed:true"]
+    pq = validate.uniprot_phrase(pn)
+    if pq:
+        qs += [f"protein_name:{pq} AND reviewed:true AND organism_id:9606",
+               f"protein_name:{pq} AND reviewed:true"]
+    return qs
+
+
+def _uniprot_search(query: str, size: int) -> list:
+    """One UniProt search; the query is URL-encoded by urlencode, never concatenated."""
+    url = "https://rest.uniprot.org/uniprotkb/search?" + urllib.parse.urlencode(
+        {"format": "json", "size": size, "fields": "accession", "query": query})
+    req = urllib.request.Request(url, headers={"User-Agent": "fran-corpus", "Accept": "application/json"})
+    return json.loads(urllib.request.urlopen(req, timeout=12).read().decode()).get("results") or []
 
 
 def fetch_reviewed_ortholog(gene: str, protein_name: str | None = None) -> str | None:
@@ -209,19 +241,11 @@ def fetch_reviewed_ortholog(gene: str, protein_name: str | None = None) -> str |
     with _ortho_lock:
         if ck in _ortho_cache:
             return _ortho_cache[ck]
-    qs = []
-    real_gene = gene and not gene.upper().startswith("LOC") and not gene.isdigit()
-    if real_gene:
-        qs += [f"gene:{gene} AND reviewed:true AND organism_id:9606", f"gene:{gene} AND reviewed:true"]
-    if pn:
-        qs += [f'protein_name:"{pn}" AND reviewed:true AND organism_id:9606', f'protein_name:"{pn}" AND reviewed:true']
+    qs = _ortholog_queries(gene, pn)
     acc = None
     for q in qs:
         try:
-            url = ("https://rest.uniprot.org/uniprotkb/search?format=json&size=1&fields=accession&query="
-                   + urllib.parse.quote(q))
-            req = urllib.request.Request(url, headers={"User-Agent": "fran-corpus", "Accept": "application/json"})
-            res = json.loads(urllib.request.urlopen(req, timeout=12).read().decode()).get("results") or []
+            res = _uniprot_search(q, 1)
             if res:
                 acc = res[0].get("primaryAccession")
                 break
@@ -240,20 +264,11 @@ def _reviewed_orthologs(gene: str | None, protein_name: str | None, size: int = 
     import re
     gene = (gene or "").strip()
     pn = re.sub(r"[-\s]*(like|homolog)$", "", (protein_name or "").strip(), flags=re.I).strip()
-    qs = []
-    real_gene = gene and not gene.upper().startswith("LOC") and not gene.isdigit()
-    if real_gene:
-        qs += [f"gene:{gene} AND reviewed:true AND organism_id:9606", f"gene:{gene} AND reviewed:true"]
-    if pn:
-        qs += [f'protein_name:"{pn}" AND reviewed:true AND organism_id:9606', f'protein_name:"{pn}" AND reviewed:true']
+    qs = _ortholog_queries(gene, pn)
     out: list[str] = []
     for q in qs:
         try:
-            url = (f"https://rest.uniprot.org/uniprotkb/search?format=json&size={size}&fields=accession&query="
-                   + urllib.parse.quote(q))
-            req = urllib.request.Request(url, headers={"User-Agent": "fran-corpus", "Accept": "application/json"})
-            res = json.loads(urllib.request.urlopen(req, timeout=12).read().decode()).get("results") or []
-            for r in res:
+            for r in _uniprot_search(q, size):
                 acc = r.get("primaryAccession")
                 if acc and acc not in out:
                     out.append(acc)

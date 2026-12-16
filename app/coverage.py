@@ -10,7 +10,11 @@ import threading
 import urllib.parse
 import urllib.request
 
-_seq_cache: dict[str, str] = {}
+from . import validate
+from .boundedcache import BoundedCache
+
+# Bounded LRU (keys are caller-typed): 2048 sequences, a few hundred residues each on average.
+_seq_cache = BoundedCache(2048)
 _lock = threading.Lock()
 
 # RefSeq / GenBank protein accessions (NCBI nr) — UniProt doesn't serve these, so they need
@@ -45,8 +49,8 @@ def fetch_uniprot_sequence(accession: str) -> str:
     # strip contaminant-DB prefixes (Cont_/cRAP-) so 'Cont_P35527' resolves to the real entry
     # 'P35527' (KRT9) — without this, the coverage map 404s for every cRAP/contaminant protein.
     acc = re.sub(r"^(crap|cont)[-_]?", "", acc, flags=re.I) or acc
-    if not acc:
-        return ""
+    if not acc or not validate.accession_token(acc):
+        return ""            # not URL-safe: never interpolated into the UniProt / NCBI URL, never cached
     with _lock:
         if acc in _seq_cache:
             return _seq_cache[acc]

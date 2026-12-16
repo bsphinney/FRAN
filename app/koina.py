@@ -17,6 +17,8 @@ import re
 import threading
 import urllib.request
 
+from .boundedcache import BoundedCache
+
 _BASE = "https://koina.wilhelmlab.org/v2/models"
 _ANN = re.compile(r"^([aby])(\d+)\+(\d+)$", re.I)
 
@@ -28,7 +30,8 @@ MODELS = {
 }
 DEFAULT_MODELS = list(MODELS)
 
-_cache: dict[str, list | None] = {}
+# Bounded LRU (keys are caller-typed): 2048 entries x up to ~100 peaks per model stays well under 100 MB.
+_cache = BoundedCache(2048)
 _lock = threading.Lock()
 
 
@@ -71,6 +74,7 @@ def _infer(model: str, seq: str, charge: int, ce: float, instrument: str) -> lis
 
 
 _PFLY_MODEL = "pfly_2024_fine_tuned"
+_SEQ_OK = re.compile(r"[A-Z]+")
 
 
 def _pfly_score(probs: list[float]) -> float:
@@ -92,7 +96,7 @@ def predict_flyability(sequences: list[str], batch: int = 100) -> dict[str, dict
     todo = []
     for s in sequences:
         s = (s or "").strip().upper()
-        if not s or s in out or s in todo:
+        if not s or not _SEQ_OK.fullmatch(s) or s in out or s in todo:
             continue
         with _lock:
             cached = _cache.get(f"pfly|{s}", "MISS")
@@ -125,7 +129,8 @@ def predict(seq: str, charge: int, models: list[str] | None = None,
             ce: float = 28.0, instrument: str = "Lumos") -> dict:
     seq = (seq or "").strip().upper()
     models = models or DEFAULT_MODELS
-    if len(seq) < 2:
+    if len(seq) < 2 or len(seq) > 100 or not _SEQ_OK.fullmatch(seq) or not 0 <= ce <= 100:
+        # not a peptide Koina can score (or a nonsense ce, NaN included): no outbound call, no cache write
         return {"sequence": seq, "models": {}, "average": [], "ce": ce}
     per_model = {}
     for model in models:
