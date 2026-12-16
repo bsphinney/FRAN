@@ -3030,31 +3030,55 @@ def _protein_coverage_peptides(pg: str, limit: int, search_id: str | None = None
     # The heuristic existed because the code believed there was no precursor->protein link. There
     # was: the column existed and was 100% populated, it just had no index, so the exact filter
     # seq-scanned 416M rows and timed out. With the index the same lookup is ~0.2 s.
+    # PRECOMPUTED FIRST. delimp_protein_peptides holds this exact aggregate for every protein group,
+    # rebuilt offline (ingest/refresh_protein_peptides.py). The live query below is 0.3 s for an
+    # ordinary protein but 79 s for albumin (1.26M precursors) and 22 s for haemoglobin beta: past
+    # the 25 s cap, so the most-searched proteins waited 25 s and then rendered "0 peptides",
+    # uncached, for every visitor. A group the table does not hold (ingested since the last rebuild,
+    # or the table not built yet -- query() raises on a missing relation) falls through to the live
+    # query. Counts for a group that IS held can lag the live table by one rebuild interval.
     try:
         peps = query(
             """
-            SELECT stripped_seq,
-                   COUNT(*)                 AS n_precursors,
-                   COUNT(DISTINCT charge)   AS n_charges,
-                   COUNT(DISTINCT raw_path) AS n_runs,
-                   MIN(q_value)             AS best_q_value,
-                   bool_or(im IS NOT NULL)  AS has_im
-            FROM delimp_precursors
-            WHERE protein_group = %s
-            GROUP BY stripped_seq
-            ORDER BY n_precursors DESC
-            LIMIT %s
+            SELECT stripped_seq, n_precursors, n_charges, n_runs, best_q_value, has_im
+              FROM delimp_protein_peptides
+             WHERE md5(protein_group) = md5(%s) AND protein_group = %s
+             ORDER BY n_precursors DESC
+             LIMIT %s
             """,
-            (pg, min(int(limit), 8000)),
-            tables=["delimp_precursors"],
-            # 25s, not 10-15s: the exact query is ~0.05s for a normal protein but 12.2s for the
-            # worst contaminant (Cont_P02769, 340 peptides / 538,794 precursors). The result is
-            # cached, so this is paid once per TTL, and a correct slow answer beats a fast wrong one.
-            timeout_ms=25000,
+            (pg, pg, min(int(limit), 8000)),
+            tables=["delimp_protein_peptides"],
+            timeout_ms=5000,
         )
-        ok = True
-    except Exception:  # noqa: BLE001 - degrade to "coverage unavailable" rather than 503
-        peps, ok = [], False
+    except Exception:  # noqa: BLE001 - no table yet, or a stall: use the live query
+        peps = []
+    ok = bool(peps)
+    if not ok:
+        try:
+            peps = query(
+                """
+                SELECT stripped_seq,
+                       COUNT(*)                 AS n_precursors,
+                       COUNT(DISTINCT charge)   AS n_charges,
+                       COUNT(DISTINCT raw_path) AS n_runs,
+                       MIN(q_value)             AS best_q_value,
+                       bool_or(im IS NOT NULL)  AS has_im
+                FROM delimp_precursors
+                WHERE protein_group = %s
+                GROUP BY stripped_seq
+                ORDER BY n_precursors DESC
+                LIMIT %s
+                """,
+                (pg, min(int(limit), 8000)),
+                tables=["delimp_precursors"],
+                # 25s, not 10-15s: the exact query is ~0.05s for a normal protein but 12.2s for the
+                # worst contaminant (Cont_P02769, 340 peptides / 538,794 precursors). The result is
+                # cached, so this is paid once per TTL, and a correct slow answer beats a fast wrong one.
+                timeout_ms=25000,
+            )
+            ok = True
+        except Exception:  # noqa: BLE001 - degrade to "coverage unavailable" rather than 503
+            peps, ok = [], False
     # Distinguish FAILED from GENUINELY EMPTY, which the previous version could not.
     #
     # Under the old co-observation heuristic, empty always meant "the scan timed out", because any

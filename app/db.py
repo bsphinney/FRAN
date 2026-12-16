@@ -108,6 +108,10 @@ PUBLIC_TABLES: frozenset[str] = frozenset(
         # the percentile 97s. Built by ingest/migrations/2026-09-09_protein_corpus_reach.sql +
         # its populator; refreshed offline like the delimp_mv_* snapshots above.
         "delimp_protein_corpus_reach",
+        # per-(protein_group, peptide) counts, precomputed: the live GROUP BY behind the protein
+        # page's peptide list takes 79 s for albumin against a 25 s cap. Rebuilt offline by
+        # ingest/refresh_protein_peptides.py (build beside, then swap). No customer data.
+        "delimp_protein_peptides",
         # per-(search, protein_group) modification flags for the heatmap PTM filter. Live, "does
         # this protein carry a modification" costs 16.4-90.9s depending on sample count against a
         # PUBLIC, anonymous, auto-firing endpoint — so precomputed offline by
