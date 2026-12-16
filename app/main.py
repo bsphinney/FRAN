@@ -47,7 +47,7 @@ def _build_sha() -> str | None:
 
 BUILD_SHA = _build_sha()
 
-APP_VERSION = "0.27.3"  # 0.27.3: protein page reads its peptide list from the precomputed delimp_protein_peptides (albumin took 79 s live and rendered 0 peptides); live query is the fallback. 0.27.2: gene lookups prefer the UniProt entry whose primary gene name matches (ALB gave FBF1, which lists ALB as a synonym). 0.27.1: security response headers (CSP, HSTS, nosniff, referrer, permissions), SRI on Chart.js; routes that call outside services validate input (400) and their caches are bounded. 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
+APP_VERSION = "0.27.4"  # 0.27.4: staff MCP tool missing_sample_info lists searches whose runs have no tissue; the `claude mcp add` command on /mcp-key puts the name and URL before --header (the old order failed). 0.27.3: protein page reads its peptide list from the precomputed delimp_protein_peptides (albumin took 79 s live and rendered 0 peptides); live query is the fallback. 0.27.2: gene lookups prefer the UniProt entry whose primary gene name matches (ALB gave FBF1, which lists ALB as a synonym). 0.27.1: security response headers (CSP, HSTS, nosniff, referrer, permissions), SRI on Chart.js; routes that call outside services validate input (400) and their caches are bounded. 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
                         #         on every peptide — intensity_log2 has no writer and is entirely
                         #         NULL corpus-wide, so the log is now derived from `intensity`.
                         # 0.18.0: cross-engine comparison page (#engines) — agreement funnel,
@@ -532,8 +532,8 @@ def mcp_key_page(request: Request):
             message="MCP keys are not configured on this deployment (FRAN_MCP_KEY_SECRET unset). "
                     "Contact the Proteomics Core."), status_code=503))
     key = mcp_keys.derive_key(email)
-    add_cmd = (f'claude mcp add --transport http --header "X-FRAN-Key: {key}" '
-               f'fran {PUBLIC_ORIGIN}/mcp-auth/')
+    add_cmd = (f'claude mcp add --transport http fran {PUBLIC_ORIGIN}/mcp-auth/ '
+               f'--header "X-FRAN-Key: {key}"')
     return _no_store(HTMLResponse(_MCP_KEY_PAGE.format(email=email, key=key, add_cmd=add_cmd)))
 
 
@@ -557,8 +557,8 @@ def api_access_keys(request: Request, email: str | None = None):
             raise HTTPException(503, "FRAN_MCP_KEY_SECRET is not set on this deployment.")
         k = mcp_keys.derive_key(e)
         out["key_for"] = {"email": e, "key": k,
-                          "mcp_command": (f'claude mcp add --transport http --header "X-FRAN-Key: {k}" '
-                                          f"fran {PUBLIC_ORIGIN}/mcp/"),
+                          "mcp_command": (f"claude mcp add --transport http fran {PUBLIC_ORIGIN}/mcp/ "
+                                          f'--header "X-FRAN-Key: {k}"'),
                           "api_header": f"X-FRAN-Key: {k}"}
     return _no_store(JSONResponse(out))
 

@@ -103,7 +103,8 @@ mcp = FastMCP(
     instructions=(
         "Authenticated access to the UC Davis Proteomics Core 'PG Farm' DE-LIMP corpus. Includes the "
         "same PUBLIC corpus tools as the open /mcp server (proteins, peptides, genes, searches, overview) "
-        "PLUS CONFIDENTIAL lab-support tools (people_search, lab, labs, collaborators, submission) that "
+        "PLUS CONFIDENTIAL lab-support tools (people_search, lab, labs, collaborators, submission, "
+        "missing_sample_info) that "
         "reveal real PI / submitter / collaborator identities and LIMS submission linkage. The "
         "confidential tools work ONLY for allowlisted UC Davis core-facility staff; everyone else gets a "
         "clear 'not authorized' result while the public tools keep working. Use the confidential tools to "
@@ -259,6 +260,26 @@ def people_search(q: str, limit: int = 80) -> dict[str, Any]:
     if err is not None:
         return err
     return _reveal_safe(queries.internal_people_search(q, limit))
+
+
+@mcp.tool()
+def missing_sample_info(q: str = "", limit: int = 25, offset: int = 0) -> dict[str, Any]:
+    """CONFIDENTIAL (allowlisted core-facility staff only). Searches whose runs have NO TISSUE recorded
+    in FRAN, most affected first, with the clues needed to find the answer elsewhere (customer email,
+    sample lists): lab, project, contact, submission number, run dates, organism, example file names.
+    Returns {q, n_runs_missing, total_searches, limit, offset, searches:[...]}. Read-only: it reports
+    the gaps and does not change FRAN. Microbes have no tissue, so they can be skipped. Non-allowlisted
+    callers get a 'not authorized' result.
+
+    Args:
+        q: optional text to match (lab or customer name, project, submission number, search name).
+        limit: max searches (capped at 100).
+        offset: pagination offset.
+    """
+    err = _require_internal()
+    if err is not None:
+        return err
+    return _reveal_safe(queries.internal_missing_sample_info(q, limit, offset))
 
 
 @mcp.tool()
