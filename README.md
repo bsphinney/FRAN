@@ -21,6 +21,11 @@ FRAN is a free, read-only web database of peptide observations from thousands of
   <img alt="ion mobility" src="https://img.shields.io/badge/ion%20mobility-89%25%20(15%20Dec%202026)-A8681A">
 </p>
 
+<p align="center">
+  <a href="https://fran.stan-proteomics.org"><img src="docs/screenshot_dashboard.png" alt="The FRAN dashboard: corpus totals for precursors, peptides, protein groups, searches, raw files and organisms" width="820"></a><br>
+  <sub>The dashboard on 15 Dec 2026.</sub>
+</p>
+
 ## What it is
 
 When you identify a peptide in a DIA run, the obvious questions have no good public
