@@ -293,17 +293,18 @@ def apply(conn, rows):
     cur = conn.cursor()
     cur.execute("SET lock_timeout = '20s'")
     vals = [(r[0], r[3], r[4], confidence(r)) for r in rows if r[2] == "resolved"]
-    cur.execute("CREATE TEMP TABLE _t (raw_path text PRIMARY KEY, tissue text, src text, conf text) ON COMMIT DROP")
-    execute_values(cur, "INSERT INTO _t VALUES %s", vals, page_size=2000)
-    cur.execute("""UPDATE delimp_sample_metadata m SET tissue_name = t.tissue,
+    sql = """UPDATE delimp_sample_metadata m SET tissue_name = t.tissue,
                      custom_metadata_json = coalesce(m.custom_metadata_json, '{}'::jsonb) || jsonb_build_object(
                        'tissue_fill', jsonb_build_object('source', t.src, 'confidence', t.conf,
                                                          'by', 'resolve_sample_tissue', 'on', current_date))
-                   FROM _t t WHERE m.raw_path = t.raw_path
+                   FROM (VALUES %s) AS t (raw_path, tissue, src, conf) WHERE m.raw_path = t.raw_path
                      AND (m.tissue_name IS NULL OR m.custom_metadata_json ? 'tissue_fill')
                      AND (m.tissue_name IS DISTINCT FROM t.tissue
-                          OR m.custom_metadata_json #>> '{tissue_fill,source}' IS DISTINCT FROM t.src)""")
-    n = cur.rowcount
+                          OR m.custom_metadata_json #>> '{tissue_fill,source}' IS DISTINCT FROM t.src)"""
+    n = 0
+    for k in range(0, len(vals), 2000):      # the service account may not create temp tables
+        execute_values(cur, sql, vals[k:k + 2000], page_size=2000)
+        n += cur.rowcount
     if n > len(vals):
         conn.rollback()
         raise SystemExit(f"refusing: {n} updates for {len(vals)} values")
