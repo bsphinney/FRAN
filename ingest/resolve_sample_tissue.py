@@ -1,0 +1,220 @@
+"""resolve_sample_tissue.py - work out what each run's sample WAS from what people wrote down.
+
+delimp_sample_metadata.tissue_name has never had a writer: it is empty for every row. The marker
+predictor (predict_tissue.py) is human-only and labels about 1% of runs. But people named most
+samples somewhere. CoreOmics comes first, because the customer described the samples there; the file
+name, the search name and the folders follow. It records WHICH source it used and the words matched.
+
+A run reaches a CoreOmics submission by the link recorded at ingest, by a PROT number in its path or
+search name, or by a service folder matched with high confidence (that last route is kept apart as
+`coreomics (folder match)`: where it can be checked it disagrees with the recorded link ~1 in 5).
+
+RULES
+  * Every source is read for every run. A run is `resolved` only if all sources that say anything
+    agree; otherwise it is `conflict` and lists them. Nothing is settled by majority.
+  * A source that names several tissues (a submission with liver AND brain) is not evidence about one
+    run, so it is ignored for that run and recorded as `mixed`.
+  * Serum, plasma and blood cells are different materials and never merged.
+  * No evidence is `unknown`. Species, customer or neighbouring plates are never used to guess.
+
+Dry run by default and read-only. --tsv FILE writes the full table for review.
+"""
+import argparse
+import csv
+import os
+import re
+import sys
+from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# material -> pattern, matched on text already split at camelCase, digits and punctuation.
+# House abbreviations (Plas, CaUrin, ReMedu, LeftVentricl, musc) come from real file names.
+W = {
+    "plasma": r"\bplas(m|ma|mas)?\b",
+    "serum": r"\bserum\b|\bsera\b|\bserums\b",
+    "blood cells": r"\brbcs?\b|\berythrocyt\w*|\bblood ?cells?\b|\bplatelets?\b|\bpbmcs?\b|\bleu[ck]ocyt\w*",
+    "whole blood": r"\bwhole blood\b",
+    # "Cat-blood" turned out to be lysed red cells: the word alone does not say which fraction.
+    "blood (fraction not stated)": r"\bblood\b(?! ?cells?\b)",
+    "urine": r"\burin(e|es|ary)?\b",
+    "CSF": r"\bcsf\b|\bcerebrospinal\b",
+    "saliva": r"\bsalivas?\b"
+    r"|\bsaliva(by)\w*",
+    "milk": r"\bmilk\b|\bcolostrum\b",
+    "tears": r"\btears\b|\btear (fluid|film)\b",
+    "synovial fluid": r"\bsynovial\b",
+    "liver": r"\blivers?\b|\bhepatic\b|\bhepatocyt\w*",
+    "brain": r"\bbrains?\b|\bhippocamp\w*|\bcerebell\w*|\bcerebr(um|al)\b|\bcereb\b|\bstriat(um|al)\b|\bprefrontal\b|\bpfc\b",
+    "kidney": r"\bkidneys?\b|\brenal\b|(?:\b|\d)re ?(?:medu|cort)\w*|\bglomerul\w*",
+    "heart": r"\bhearts?\b|\bcardiac\b|\bmyocard\w*|\bleft ventricl\w*|\bivs\b|\bcardiomyocyt\w*",
+    "lung": r"\blungs?\b|\bpulmonary\b|\bbalf?\b",
+    "skeletal muscle": r"\bmuscles?\b|\bquadriceps?\b|\bgastrocnem\w*|\bsoleus\b",
+    "pancreas": r"\bpancrea\w*|\bislets?\b",
+    "spleen": r"\bspleens?\b",
+    "intestine": r"\bintestin\w*|\bcolon\b|\bjejun\w*|\bileum\b|\bduoden\w*",
+    "stomach": r"\bstomach\b",
+    "skin": r"\bskin\b|\bepiderm\w*|\bdermal\b",
+    "hair": r"\bhairs?\b|\bfur\b",
+    "tooth enamel": r"\benamel\b|\bteeth\b|\btooth\b",
+    "bone": r"\bbones?\b(?! marrow)",
+    "bone marrow": r"\bbone marrow\b",
+    "cartilage": r"\bcartilage\b|\bchondrocyt\w*",
+    "tendon": r"\btendons?\b|\bligaments?\b",
+    "eye": r"\bretinas?\b|\bcorneas?l?\b|\bvitreous\b|\baqueous humou?r\b",
+    "adipose": r"\badipos\w*|\badipocyt\w*",
+    "testis/sperm": r"\btestis\b|\btestes\b|\bsperm\w*|\bsemen\b",
+    "ovary/oocyte": r"\bovar\w*|\boocyt\w*|\bfollicular\b",
+    "placenta": r"\bplacent\w*",
+    "mammary": r"\bmammary\b",
+    "cell line": r"\bhe ?la\b|\bhek ?(293)?\b|\bk ?562\b|\ba ?549\b|\bhep ?g2\b|\bjurkat\b|\bmcf ?7\b|\bu2 ?os\b|\bcaco ?2\b|\bcho\b",
+}
+PAT = {k: re.compile(v, re.I) for k, v in W.items()}
+SOURCES = ("coreomics", "coreomics (folder match)", "file name", "search name", "folder")
+
+
+def words(text):
+    """Split the way people pack names: CatPlas-Dia_60m -> 'Cat Plas Dia 60 m'."""
+    t = re.sub(r"([a-z])([A-Z])", r"\1 \2", text or "")
+    t = re.sub(r"([A-Z]{2,})([A-Z][a-z])", r"\1 \2", t)
+    # Split digits off long words only (Cat13LeftVentricl, plasma28iul21), so K562 and U2OS survive.
+    t = re.sub(r"([A-Za-z]{3,})(\d)", r"\1 \2", t)
+    t = re.sub(r"(\d)([A-Za-z]{4,})", r"\1 \2", t)
+    t = re.sub(r"[^A-Za-z0-9]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def tissues(text):
+    t = words(text)
+    hit = {k: m.group(0) for k, p in PAT.items() for m in [p.search(t)] if m}
+    vague = "blood (fraction not stated)"
+    if len(hit) > 1:            # any specific material beats the bare word "blood"
+        hit.pop(vague, None)
+    return hit
+
+
+def resolve(evidence):
+    """evidence: {source: {tissue: matched words}} -> (status, tissue, source, matched, detail)."""
+    single = {s: next(iter(h.items())) for s in SOURCES for h in [evidence.get(s) or {}] if len(h) == 1}
+    mixed = [s for s in SOURCES if len(evidence.get(s) or {}) > 1]
+    names = {t for t, _ in single.values()}
+    detail = "; ".join(f"{s}={t}" for s, (t, _) in single.items())
+    if len(names) == 1:
+        s = next(s for s in SOURCES if s in single)
+        return "resolved", single[s][0], s, single[s][1], detail
+    if len(names) > 1:
+        return "conflict", None, None, None, detail
+    return ("mixed" if mixed else "unknown"), None, None, None, ",".join(mixed)
+
+
+def split_path(p):
+    parts = [x for x in re.split(r"[\\/]+", p or "") if x]
+    return (parts[-1] if parts else ""), parts[-4:-1]
+
+
+def load(cur):
+    cur.execute("SELECT raw_path, organism_name FROM delimp_sample_metadata")
+    org = dict(cur.fetchall())
+    cur.execute("SELECT srf.raw_path, s.search_name, sp.coreomics_submission_id FROM search_raw_files srf "
+                "JOIN delimp_searches s ON s.id = srf.search_id "
+                "LEFT JOIN delimp_search_provenance sp ON sp.search_id = s.id")
+    names, subs = defaultdict(set), defaultdict(set)
+    for p, n, s in cur.fetchall():
+        names[p].add(n or "")
+        if s:
+            subs[p].add(s)
+    cur.execute("SELECT submission_id, internal_id, coalesce(description,'') || ' ' || coalesce(other_info,'') "
+                "FROM coreomics_submissions_cache")
+    text, prot = {}, {}
+    for sid, iid, t in cur.fetchall():
+        text[sid] = [t, ""]
+        if iid:
+            prot[iid.upper()] = sid
+    cur.execute("SELECT submission_id, string_agg(coalesce(sample_name,'') || ' ' || coalesce(condition_name,''), ' / ') "
+                "FROM coreomics_samples_cache GROUP BY 1")
+    for sid, t in cur.fetchall():
+        if sid in text:
+            text[sid][1] = t
+    cur.execute("SELECT submission_id, service_folder FROM delimp_submission_service_dir "
+                "WHERE match_confidence = 'high' AND nullif(service_folder,'') IS NOT NULL")
+    folders = defaultdict(set)
+    for sid, f in cur.fetchall():
+        folders[[x for x in re.split(r"[\\/]+", f.lower()) if x][-1]].add(sid)
+    cur.execute("SELECT raw_path, hive_path FROM raw_files WHERE nullif(hive_path,'') IS NOT NULL")
+    hive = defaultdict(set)
+    for p, h in cur.fetchall():
+        hive[p].add(h)
+    return org, names, subs, text, prot, folders, hive
+
+
+def submission_tissues(sids, text):
+    """What the submission says. Its sample list is read only when the description names nothing."""
+    if len(sids) != 1:
+        return {}
+    t = text.get(next(iter(sids)), ["", ""])
+    # "MYMY+RAEG+RHFE+Bat Milk" is a plate list: its one tissue word describes a few wells, not all.
+    if t[0].count("+") >= 2:
+        return {}
+    return tissues(t[0]) or tissues(t[1])
+
+
+def run_key(path):
+    """One acquisition has a row per search. Copies share evidence when the file name is distinctive."""
+    stem = re.sub(r"\.(d|raw|mzml|wiff)$", "", split_path(path)[0], flags=re.I).lower()
+    return stem if len(stem) >= 12 and re.search(r"\d{3,}", stem) else path
+
+
+def run(cur):
+    org, names, subs, text, prot, folders, hive = load(cur)
+    groups = defaultdict(list)
+    for p, o in org.items():
+        groups[(run_key(p), o)].append(p)
+    out = []
+    for (_, o), paths in groups.items():
+        nm = sorted({n for p in paths for n in names.get(p, ())})
+        sb = {x for p in paths for x in subs.get(p, ())}
+        places = list(paths) + [h for p in paths for h in hive.get(p, ())]
+        if not sb:
+            nums = re.findall(r"PROT[_-]?0*(\d{2,4})(?!\d)", " ".join(places + nm), re.I)
+            sb = {prot[k] for k in (f"PROT_{int(n):04d}" for n in nums) if k in prot}
+        fm = set() if sb else {x for pl in places for part in re.split(r"[\\/]+", pl.lower())[:-1]
+                               for x in folders.get(part, ())}
+        dirs = sorted({d for p in paths for d in split_path(p)[1]})
+        ev = {"coreomics": submission_tissues(sb, text),
+              "coreomics (folder match)": submission_tissues(fm, text),
+              "file name": tissues(split_path(paths[0])[0]), "search name": tissues(" / ".join(nm)),
+              "folder": tissues(" / ".join(dirs))}
+        got = resolve(ev)
+        out.extend((p, o) + got for p in paths)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--tsv")
+    a = ap.parse_args()
+    from coreomics_import import _conn
+    conn = _conn()
+    conn.set_session(readonly=True)
+    rows = run(conn.cursor())
+    conn.close()
+    report(rows)
+    if a.tsv:
+        with open(a.tsv, "w", newline="") as fh:
+            w = csv.writer(fh, delimiter="\t")
+            w.writerow("raw_path organism status tissue source matched detail".split())
+            w.writerows(rows)
+
+
+def report(rows):
+    n = len(rows)
+    print(f"{n:,} runs")
+    for s, c in Counter(r[2] for r in rows).most_common():
+        print(f"  {s:9s}{c:7,d}  {100 * c / n:5.1f}%")
+    print("resolved, by source:", dict(Counter(r[4] for r in rows if r[2] == "resolved")))
+    print("resolved, by tissue:", Counter(r[3] for r in rows if r[2] == "resolved").most_common())
+    print("conflicts:", Counter(r[6] for r in rows if r[2] == "conflict").most_common(25))
+
+
+if __name__ == "__main__":
+    main()

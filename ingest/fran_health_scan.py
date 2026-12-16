@@ -59,6 +59,8 @@ MIN_ROWS = 20                                 # don't judge a window with fewer 
 FLOORS = {"raw_files.hive_path": 0.90, "raw_files.instrument_model": 0.90,
           "raw_files.acquisition_date": 0.90, "raw_files.n_ms2_frames": 0.85,
           "raw_files.cycle_time_sec": 0.85, "sample_metadata.organism_taxon_id": 0.90,
+          # 0 of 44,189 on 2026-12-16: the column was created and never written, and nothing looked.
+          "sample_metadata.tissue_name": 0.50,
           "searches with PTM rollup": 0.90, "searches with provenance row": 0.90,
           "searches with FASTA record": 0.90, "searches with raw-file links": 0.95,
           # Lanes, per engine (an engine-specific key wins over the plain label). Set from what each
@@ -80,6 +82,7 @@ FILL_CHECKS = [
     ("sample_metadata", "delimp_sample_metadata t JOIN raw_files r ON r.raw_path = t.raw_path",
      "r.first_seen_at", [
         ("organism_taxon_id", "t.organism_taxon_id IS NOT NULL"),
+        ("tissue_name", "nullif(btrim(t.tissue_name),'') IS NOT NULL"),
     ]),
     ("search_provenance", "delimp_search_provenance t", "t.recorded_at", [
         ("pi", "nullif(btrim(t.pi),'') IS NOT NULL"),
@@ -636,6 +639,31 @@ def check_training(c):
         sub(name, fn)
 
 
+def failing_steps(statuses):
+    """Steps whose LATEST attempt failed. statuses: status dicts, oldest first.
+
+    Weekly steps run on Sunday only. Looking at the newest file alone meant a Sunday failure was
+    replaced by Monday's green run before the 07:17 scan: predict_tissue timed out on every weekly
+    run from November and was never reported."""
+    last = {}
+    for st in statuses:
+        for k, v in st.get("steps", {}).items():
+            if v.get("rc") is not None:
+                last[k] = v["rc"]
+    return {k: rc for k, rc in last.items() if rc != 0}
+
+
+def check_never_filled(c):
+    """Columns that exist but hold nothing in any row. A drop check cannot see these."""
+    c.execute("""SELECT s.tablename, string_agg(s.attname, ', ' ORDER BY s.attname)
+                 FROM pg_stats s JOIN pg_class k ON k.relname = s.tablename AND k.relkind = 'r'
+                 WHERE s.null_frac = 1 AND k.reltuples > 1000
+                   AND (s.tablename LIKE 'delimp%' OR s.tablename = 'raw_files')
+                 GROUP BY 1 ORDER BY 1""")
+    for table, cols in c.fetchall():
+        add("AMBER", "never filled", f"{table}: {cols}")
+
+
 def check_filler():
     runs = sorted(glob.glob(os.path.join(FILL_DIR, "fill_*.json")), key=os.path.getmtime)
     if not runs:
@@ -666,6 +694,16 @@ def check_filler():
     if age_h > 48:
         add("RED", "filler", f"last fill run {age_h:.0f} h ago ({os.path.basename(newest)})")
         return "stale"
+    recent = []
+    for f in runs:
+        if time.time() - os.path.getmtime(f) < 15 * 86400:
+            try:
+                recent.append(json.load(open(f)))
+            except (OSError, ValueError):
+                pass
+    for k, rc in sorted(failing_steps(recent).items()):
+        if k not in bad:
+            add("RED", "filler", f"{k}: its latest attempt failed (rc={rc}), in an earlier run than the newest one")
     if bad:
         add("AMBER", "filler", f"last run ({os.path.basename(newest)}) failed step(s): {', '.join(bad)}")
     else:
@@ -1016,7 +1054,7 @@ def main():
                 add("AMBER", fn.__name__.replace("check_", ""), f"check errored: {repr(e)[:200]}")
         # data-audit blind spots (2026-11); a separate loop so it merges cleanly beside the one above
         for fn in (check_search_provenance, check_junk_protein_group, check_raw_file_consistency,
-                   check_precursor_fill_by_engine):
+                   check_precursor_fill_by_engine, check_never_filled):
             try:
                 fn(c)
             except Exception as e:  # noqa: BLE001
