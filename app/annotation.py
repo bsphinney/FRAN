@@ -223,9 +223,23 @@ def _ortholog_queries(gene: str, pn: str) -> list[str]:
 def _uniprot_search(query: str, size: int) -> list:
     """One UniProt search; the query is URL-encoded by urlencode, never concatenated."""
     url = "https://rest.uniprot.org/uniprotkb/search?" + urllib.parse.urlencode(
-        {"format": "json", "size": size, "fields": "accession", "query": query})
+        {"format": "json", "size": size, "fields": "accession,gene_primary", "query": query})
     req = urllib.request.Request(url, headers={"User-Agent": "fran-corpus", "Accept": "application/json"})
     return json.loads(urllib.request.urlopen(req, timeout=12).read().decode()).get("results") or []
+
+
+def _primary_gene_first(results: list, gene: str) -> list:
+    """Put entries whose PRIMARY gene name is `gene` ahead of ones that only list it as a synonym.
+    UniProt's gene: search matches synonyms too and ranks by its own score: for ALB it returns FBF1
+    (synonym "ALB", Albatross) before albumin, so taking the first hit described the wrong protein."""
+    g = (gene or "").strip().upper()
+    if not g:
+        return results
+
+    def primary(r):
+        genes = r.get("genes") or [{}]
+        return ((genes[0].get("geneName") or {}).get("value") or "").upper()
+    return sorted(results, key=lambda r: primary(r) != g)   # stable: keeps UniProt's order otherwise
 
 
 def fetch_reviewed_ortholog(gene: str, protein_name: str | None = None) -> str | None:
@@ -245,7 +259,7 @@ def fetch_reviewed_ortholog(gene: str, protein_name: str | None = None) -> str |
     acc = None
     for q in qs:
         try:
-            res = _uniprot_search(q, 1)
+            res = _primary_gene_first(_uniprot_search(q, 5), gene)
             if res:
                 acc = res[0].get("primaryAccession")
                 break
@@ -268,7 +282,7 @@ def _reviewed_orthologs(gene: str | None, protein_name: str | None, size: int = 
     out: list[str] = []
     for q in qs:
         try:
-            for r in _uniprot_search(q, size):
+            for r in _primary_gene_first(_uniprot_search(q, size), gene):
                 acc = r.get("primaryAccession")
                 if acc and acc not in out:
                     out.append(acc)

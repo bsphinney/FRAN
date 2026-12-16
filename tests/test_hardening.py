@@ -272,6 +272,16 @@ annotation.fetch_wikipedia("Nothing")
 check(n.count("Nothing") == 2, "wiki: a negative result expires after the TTL and is looked up again")
 
 print()
+# A gene: search also matches synonyms, and UniProt ranks FBF1 (synonym "ALB") before albumin.
+_res = [{"primaryAccession": "Q8TES7", "genes": [{"geneName": {"value": "FBF1"}}]},
+        {"primaryAccession": "P02768", "genes": [{"geneName": {"value": "ALB"}}]}]
+check([r["primaryAccession"] for r in annotation._primary_gene_first(_res, "alb")] == ["P02768", "Q8TES7"],
+      "gene lookup: the entry whose PRIMARY gene name matches goes first")
+check([r["primaryAccession"] for r in annotation._primary_gene_first(_res, "XYZ")] == ["Q8TES7", "P02768"],
+      "gene lookup: with no primary-name match UniProt's order is kept")
+check(annotation._primary_gene_first([{"primaryAccession": "A"}, {}], "ALB") == [{"primaryAccession": "A"}, {}],
+      "gene lookup: entries without gene data do not raise")
+
 if FAILS:
     print(f"{len(FAILS)} FAILED")
     sys.exit(1)
