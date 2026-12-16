@@ -961,7 +961,7 @@ def api_search_species(q: str, limit: int = 60):
 def api_protein_summary(protein_group: str):
     """Rich human-readable protein summary (function/location/interactions/links/trivia)."""
     from . import annotation
-    _bad(validate.accession, protein_group)
+    _bad(validate.protein_group, protein_group)
     acc = protein_group.split(";")[0].strip()
     return ok({"summary": annotation.protein_summary(acc)})
 
@@ -973,7 +973,7 @@ def api_protein_card(protein_group: str):
     flair, + Wikipedia blurb/image and UniProt/AlphaFold links. Before the catch-all so /card isn't eaten."""
     import re as _re
     from . import annotation
-    _bad(validate.accession, protein_group)
+    _bad(validate.protein_group, protein_group)
     stats = queries.protein_card_stats(protein_group)
     # strip contaminant prefixes (cRAP-/Cont_) so UniProt/AlphaFold links resolve, not 404
     acc = annotation.clean_accession(protein_group.split(";")[0].strip())
@@ -1012,7 +1012,7 @@ def api_protein_coverage(protein_group: str, search_id: str | None = None):
     the caller a different shape than it asked for (the same class of bug the scoped cache key
     exists to prevent)."""
     from . import coverage as cov
-    _bad(validate.accession, protein_group)
+    _bad(validate.protein_group, protein_group)
     if search_id is not None:
         try:
             uuid.UUID(search_id)
@@ -1047,7 +1047,7 @@ def api_protein_coverage(protein_group: str, search_id: str | None = None):
 def api_protein(protein_group: str):
     from . import coverage as cov
 
-    _bad(validate.accession, protein_group)
+    _bad(validate.protein_group, protein_group)
     res = queries.protein_detail(protein_group)
     if not res["summary"]:
         raise HTTPException(404, "Protein group not found.")

@@ -94,9 +94,10 @@ with TestClient(main.app) as c:
         "/api/peptide/PEP%5BTIDEK/lca", "/api/peptide/PEPTIDE1/proteins", "/api/peptide/PEP%20TIDE/summary",
         "/api/peptide/" + "A" * 101 + "/predicted", "/api/peptide/PEPTIDE-K/flyability",
         "/api/peptide/PEPTIDEK/predicted?ce=nan", "/api/peptide/PEPTIDEK/predicted?ce=1e9",
-        "/api/protein/..%2F..%2Fetc/summary", "/api/protein/P12345%3Fx%3D1/summary",
-        "/api/protein/" + "P" * 65 + "/summary", "/api/protein/a%20b/card",
-        "/api/protein/..%2Fx", "/api/gene/KRT1%22%20OR%20x/summary", "/api/gene/" + "G" * 65 + "/summary",
+        "/api/protein/" + "P" * 2001 + "/summary", "/api/protein/" + "P" * 2001 + "/card",
+        "/api/protein/" + "P" * 2001 + "/coverage", "/api/protein/" + "P" * 2001,
+        "/api/protein/P12345%01/summary", "/api/protein/P12345%01/card", "/api/protein/P12345%01",
+        "/api/gene/" + "G" * 301 + "/summary", "/api/gene/KRT1%01/summary", "/api/gene/KRT1%7F/summary",
         "/api/wiki?title=" + "t" * 201, "/api/wiki?title=a%00b", "/api/wiki?title=a%0Ab",
     ]
     for u in bad:
@@ -121,12 +122,26 @@ with TestClient(main.app) as c:
         ("/api/protein/P12345", "coverage.fetch_uniprot_sequence"),
         ("/api/gene/KRT1/summary", "annotation.gene_summary"),
         ("/api/gene/KRT1;KRT2/summary", "annotation.gene_summary"),
+        # real corpus values (custom FASTAs, NCBI gene fields) are NEVER a 400 on shape
+        ("/api/protein/%3EAigG1_G1-10%7C6666666.879387.peg.1010/summary", "annotation.protein_summary"),
+        ("/api/protein/%3EAigG1_G1-10%7C6666666.879387.peg.101;%3EAigG1_G1-10%7C6666666.879387.peg.85/card",
+         None),
+        ("/api/protein/%3EAigG1_G1-10%7C6666666.879387.peg.1010/coverage", "coverage.fetch_uniprot_sequence"),
+        ("/api/protein/%3EAigG1_G1-10%7C6666666.879387.peg.1010", "coverage.fetch_uniprot_sequence"),
+        ("/api/gene/Symbols%3A%20no%20symbol%20available/summary", "annotation.gene_summary"),
+        ("/api/gene/Na%28%2B%29H%28%2B%29/summary", "annotation.gene_summary"),
+        ("/api/gene/5%27-3%27/summary", "annotation.gene_summary"),
+        ("/api/gene/beta-1%2C4-galactosyltransferase/summary", "annotation.gene_summary"),
+        ("/api/gene/anon-EST%3APosey268/summary", "annotation.gene_summary"),
         ("/api/wiki?title=Homo%20sapiens", "annotation.fetch_wikipedia"),
         ("/api/wiki?title=Canis%20lupus%20familiaris%20%28dog%29", "annotation.fetch_wikipedia"),
     ]
     for u, fn in good:
         r, made = hit(c, u)
-        check(r.status_code == 200 and fn in made, f"valid {u} -> 200 and reached {fn} (got {r.status_code}, {made})")
+        if fn is None:
+            check(r.status_code != 400, f"real corpus id is not a 400: {u[:70]} (got {r.status_code})")
+            continue
+        check(r.status_code == 200 and fn in made, f"valid {u[:90]} -> 200 and reached {fn} (got {r.status_code}, {made})")
 
 # ---- the in-function guards (what the MCP tools and internal callers hit) --------------------------
 import urllib.request  # noqa: E402
@@ -150,6 +165,72 @@ try:
     check(len(opened) == 1, "a valid peptide does reach urlopen (guard is not over-eager)")
 finally:
     urllib.request.urlopen = _orig_open
+
+
+# ---- real corpus ids with the REAL annotation/coverage code: the DB part renders (200), and the
+# ---- outside lookup is skipped for an unsafe token / made with a safely quoted, encoded query --------
+import urllib.parse  # noqa: E402
+
+urls = []
+
+
+def _fake_urlopen(req, timeout=None):
+    urls.append(req.full_url if hasattr(req, "full_url") else str(req))
+    raise OSError("blocked")
+
+
+urllib.request.urlopen = _fake_urlopen
+try:
+    for m in (koina, lca, annotation, coverage):
+        __import__("importlib").reload(m)
+    _real_wiki = annotation.fetch_wikipedia
+    annotation.fetch_wikipedia = lambda t: None            # the wiki lookups are not under test here
+    if True:   # a client without the context manager: the lifespan (MCP session managers) runs only once
+        c = TestClient(main.app)
+        REAL_PG = ["%3EAigG1_G1-10%7C6666666.879387.peg.1010",
+                   "%3EAigG1_G1-10%7C6666666.879387.peg.101;%3EAigG1_G1-10%7C6666666.879387.peg.85"]
+        for pg in REAL_PG:
+            for suffix in ("/summary", "/card", "/coverage", ""):
+                urls.clear()
+                r = c.get(f"/api/protein/{pg}{suffix}")
+                check(r.status_code == 200 and not urls,
+                      f"real protein group {pg[:28]}...{suffix or '/'} -> 200, no outside call (got {r.status_code}, {urls})")
+        urls.clear()
+        r = c.get("/api/protein/%3EAigG1_G1-10%7C6666666.879387.peg.1010/summary")
+        check(r.json().get("summary") is None, "  an unlookupable id gives the usual 'no annotation' (summary null)")
+        urls.clear()
+        c.get("/api/protein/P12345/summary")
+        check(any("rest.uniprot.org/uniprotkb/P12345.json" in u for u in urls), "a real accession still goes to UniProt")
+
+        def search_queries():
+            return [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("query", [""])[0]
+                    for u in urls if "/uniprotkb/search" in u]
+
+        for gene, quoted in (("Symbols: no symbol available", '"Symbols: no symbol available"'),
+                             ("Na(+)H(+)", '"Na(+)H(+)"'), ("5'-3'", '"5\'-3\'"'),
+                             ("keratin,", '"keratin,"'),
+                             ('x" OR gene:"y', '"x\\" OR gene:\\"y"'),        # a quote cannot close the phrase
+                             ("a\\b", '"a\\\\b"')):                          # nor can a backslash escape it
+            urls.clear(); annotation._ortho_cache.clear()
+            r = c.get("/api/gene/" + urllib.parse.quote(gene, safe="") + "/summary")
+            qs = search_queries()
+            check(r.status_code == 200 and qs and qs[0] == f"gene:{quoted} AND reviewed:true AND organism_id:9606",
+                  f"gene {gene!r}: 200, query is one quoted phrase (got {r.status_code}, {qs[:1]})")
+            check(all(u.startswith("https://rest.uniprot.org/uniprotkb/search?format=json") and " " not in u
+                      and '"' not in u for u in urls), f"  and the URL is urlencoded: {urls[0][:90] if urls else ''}")
+        urls.clear(); annotation._ortho_cache.clear()
+        annotation.fetch_reviewed_ortholog("Na(+)/H(+)", None)
+        check(search_queries()[:1] == ['gene:"Na(+)/H(+)" AND reviewed:true AND organism_id:9606'],
+              "gene with '/' (function level): one quoted phrase")
+        urls.clear(); annotation._ortho_cache.clear()
+        check(annotation.fetch_reviewed_ortholog("LOC123", None) is None and not urls,
+              "a LOC placeholder gene with no protein name makes no outside call")
+        urls.clear()
+        check(annotation.fetch_reviewed_ortholog("g" * 301, None) is None and not urls,
+              "an over-long gene is skipped, not sent")
+finally:
+    urllib.request.urlopen = _orig_open
+    annotation.fetch_wikipedia = _real_wiki
 
 # ---- bounded caches ---------------------------------------------------------------------------------
 bc = BoundedCache(3)

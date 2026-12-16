@@ -16,9 +16,13 @@ _PEPTIDE = re.compile(r"[A-Za-z]{1,100}")
 # accession regex: the strict one would 400 the RefSeq / custom ids the site itself links to.
 _ACCESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
-# A gene symbol or protein name that is later put into a UniProt search query.
-_GENE = re.compile(r"[\w.\-/+;]{1,64}")
 MAX_WIKI_TITLE = 200
+# Ids and names that the corpus serves come from custom FASTAs and can hold almost anything
+# (">AigG1_G1-10|6666666.879387.peg.1010", "Na(+)/H(+)", "5'-3'"). A route that serves database data
+# therefore never rejects on SHAPE, only on size and control characters; whether an id is safe to send
+# to an outside service is decided where that call is made (accession_token, uniprot_phrase).
+MAX_PROTEIN_GROUP = 2000
+MAX_GENE = 300
 
 
 def peptide(seq: str) -> str:
@@ -28,13 +32,12 @@ def peptide(seq: str) -> str:
     return s
 
 
-def accession(protein_group: str) -> str:
-    """Validate the leading accession of a protein group (the part before ';'). Returns it as given."""
-    a = (protein_group or "").split(";")[0].strip()
-    core = re.sub(r"^(crap|cont)[-_]?", "", a, flags=re.I) or a
-    if not _ACCESSION.fullmatch(core):
-        raise ValueError("Not a valid protein accession.")
-    return a
+def protein_group(pg: str) -> str:
+    """Request-level check for a protein group id: size and control characters only."""
+    s = pg or ""
+    if len(s) > MAX_PROTEIN_GROUP or _CONTROL.search(s):
+        raise ValueError(f"Protein group must be at most {MAX_PROTEIN_GROUP} characters with no control characters.")
+    return s
 
 
 def accession_token(acc: str) -> bool:
@@ -43,10 +46,20 @@ def accession_token(acc: str) -> bool:
 
 
 def gene(g: str) -> str:
-    s = (g or "").strip()
-    if not _GENE.fullmatch(s):
-        raise ValueError("Not a valid gene symbol.")
+    """Request-level check for a gene value: size and control characters only."""
+    s = g or ""
+    if len(s) > MAX_GENE or _CONTROL.search(s):
+        raise ValueError(f"Gene must be at most {MAX_GENE} characters with no control characters.")
     return s
+
+
+def uniprot_phrase(term: str) -> str | None:
+    """A term as a double-quoted UniProt query phrase (backslash and double quote escaped), or None
+    when it cannot be sent safely (empty, too long, control characters)."""
+    t = (term or "").strip()
+    if not t or len(t) > MAX_GENE or _CONTROL.search(t):
+        return None
+    return '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def wiki_title(title: str) -> str:
