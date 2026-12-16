@@ -21,8 +21,9 @@ MAX_WIKI_TITLE = 200
 # (">AigG1_G1-10|6666666.879387.peg.1010", "Na(+)/H(+)", "5'-3'"). A route that serves database data
 # therefore never rejects on SHAPE, only on size and control characters; whether an id is safe to send
 # to an outside service is decided where that call is made (accession_token, uniprot_phrase).
-MAX_PROTEIN_GROUP = 2000
-MAX_GENE = 300
+MAX_PROTEIN_GROUP = 20000   # longest group in the corpus on 2026-12-15: 4,187 characters
+MAX_GENE = 5000             # longest gene value in the corpus on 2026-12-15: 1,316 characters
+MAX_UNIPROT_TERM = 300      # the longest term put into an outside UniProt search
 
 
 def peptide(seq: str) -> str:
@@ -57,7 +58,7 @@ def uniprot_phrase(term: str) -> str | None:
     """A term as a double-quoted UniProt query phrase (backslash and double quote escaped), or None
     when it cannot be sent safely (empty, too long, control characters)."""
     t = (term or "").strip()
-    if not t or len(t) > MAX_GENE or _CONTROL.search(t):
+    if not t or len(t) > MAX_UNIPROT_TERM or _CONTROL.search(t):
         return None
     return '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
 

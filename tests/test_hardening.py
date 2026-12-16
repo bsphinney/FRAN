@@ -94,10 +94,10 @@ with TestClient(main.app) as c:
         "/api/peptide/PEP%5BTIDEK/lca", "/api/peptide/PEPTIDE1/proteins", "/api/peptide/PEP%20TIDE/summary",
         "/api/peptide/" + "A" * 101 + "/predicted", "/api/peptide/PEPTIDE-K/flyability",
         "/api/peptide/PEPTIDEK/predicted?ce=nan", "/api/peptide/PEPTIDEK/predicted?ce=1e9",
-        "/api/protein/" + "P" * 2001 + "/summary", "/api/protein/" + "P" * 2001 + "/card",
-        "/api/protein/" + "P" * 2001 + "/coverage", "/api/protein/" + "P" * 2001,
+        "/api/protein/" + "P" * 20001 + "/summary", "/api/protein/" + "P" * 20001 + "/card",
+        "/api/protein/" + "P" * 20001 + "/coverage", "/api/protein/" + "P" * 20001,
         "/api/protein/P12345%01/summary", "/api/protein/P12345%01/card", "/api/protein/P12345%01",
-        "/api/gene/" + "G" * 301 + "/summary", "/api/gene/KRT1%01/summary", "/api/gene/KRT1%7F/summary",
+        "/api/gene/" + "G" * 5001 + "/summary", "/api/gene/KRT1%01/summary", "/api/gene/KRT1%7F/summary",
         "/api/wiki?title=" + "t" * 201, "/api/wiki?title=a%00b", "/api/wiki?title=a%0Ab",
     ]
     for u in bad:
