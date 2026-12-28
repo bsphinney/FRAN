@@ -260,6 +260,14 @@ def _records(report_path, engine):
         df = to_diann_frame(report_path)
         yield from _diann_rows(df)
         return
+    if engine == "fragdia":
+        # FragPipe 25's own DIA engine: precursor.parquet with FragPipe column names, retention
+        # times in seconds and no DIA-NN report at all. fragdia_to_corpus settles the units, the
+        # decoys and the modification notation, and refuses a result it cannot store correctly.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from fragdia_to_corpus import to_diann_frame as _fragdia_frame
+        yield from _diann_rows(_fragdia_frame(report_path))
+        return
     # DIA-NN 1.8/1.9 (and FragPipe's bundled 1.8.2b8) write report.tsv; 2.0+ writes parquet.
     if str(report_path).lower().endswith((".tsv", ".txt", ".csv")):
         df = pd.read_csv(report_path, sep="\t", low_memory=False)
@@ -269,7 +277,8 @@ def _records(report_path, engine):
 
 
 def _diann_rows(df):
-    """Walk a DIA-NN-shaped DataFrame -> per-precursor dicts. Shared by diann, fragpipe and radiant."""
+    """Walk a DIA-NN-shaped DataFrame -> per-precursor dicts. Shared by diann, fragpipe, radiant
+    and fragdia."""
     import pandas as pd
     def c(*names):
         for n in names:
@@ -310,6 +319,10 @@ def _diann_rows(df):
                "pep": cPEP, "empirical_quality": cEQ,
                "precursor_id_diann": cPID, "peak_fwhm": cFWHM,
                "protein_group": cPG, "gene": cGene,
+               # Only the FragDIA frame carries this (DIA-NN reports have no organism column). It
+               # feeds the organism VOTE when the search database is not readable; it is consumed
+               # into delimp_searches and never inserted into delimp_precursors.
+               "organism": c("Organism"),
                # --- per-precursor, new 2026-09-23 -------------------------------------------
                "rt_start": c("RT.Start"), "rt_stop": c("RT.Stop"),
                # DIA-NN 1.x calls it RT.Predicted and ships no iRT, so cIRT above already falls
@@ -490,6 +503,13 @@ def ingest(searchdir, engine, organism_name, taxon, name, dry, output_dir=None):
             cand = [os.path.join(searchdir, f) for f in
                     ("dia-quant-output/report.tsv", "report.tsv",
                      "out/dia-quant-output/report.tsv")
+                    if os.path.exists(os.path.join(searchdir, f))]
+        elif engine == "fragdia":
+            # FragDIA's result of record. The combined_*.tsv files beside it are wide matrices
+            # and pass_2_library.tsv is the refined LIBRARY, not observations.
+            cand = [os.path.join(searchdir, f) for f in
+                    ("dia-quant-output/precursor.parquet", "precursor.parquet",
+                     "out/dia-quant-output/precursor.parquet")
                     if os.path.exists(os.path.join(searchdir, f))]
         elif engine == "radiant":
             # Prefer the RAW Spark partition directory over any pre-converted parquet: the
@@ -1402,7 +1422,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("searchdir")
     ap.add_argument("--engine", default="diann",
-                    choices=["diann", "spectronaut", "fragpipe", "radiant"])
+                    choices=["diann", "spectronaut", "fragpipe", "radiant", "fragdia"])
     ap.add_argument("--organism-name", default=None)
     ap.add_argument("--taxon", type=int, default=None)
     ap.add_argument("--name", default=None)

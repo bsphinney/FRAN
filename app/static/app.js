@@ -2914,7 +2914,7 @@ const ECOL = {a:'#00B5E2', b:'#FFBF00', both:'#6CCA98'};
 // cannot show the most useful thing when three engines ran the same file: how often TWO agree
 // against the THIRD. Two independent algorithms agreeing is far stronger evidence than one
 // engine's own confidence score, so those buckets get their own row.
-const ENG_COLOR = {spectronaut:'#0E6F79', diann:'#A8681A', fragpipe:'#2E7346', radiant:'#7C3AED'};
+const ENG_COLOR = {spectronaut:'#0E6F79', diann:'#A8681A', fragpipe:'#2E7346', radiant:'#7C3AED', fragdia:'#B4407A'};
 function eDot(e){ return `<span class="inline-block w-2 h-2 rounded-full align-middle mr-1" style="background:${ENG_COLOR[e]||'#64748b'}"></span>`; }
 
 // ---- chromatogram panel -----------------------------------------------------------------------

@@ -276,7 +276,7 @@ def qc_reason(path: str, name: str | None = None, qc: bool | None = None,
 
 MANIFEST = "fran_manifest.json"
 MANIFEST_VERSIONS = (1,)
-ENGINES = ("diann", "spectronaut", "fragpipe", "radiant")
+ENGINES = ("diann", "spectronaut", "fragpipe", "radiant", "fragdia")
 
 
 def _staged_epoch(v):

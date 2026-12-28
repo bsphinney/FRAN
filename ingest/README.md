@@ -14,6 +14,7 @@ repo so it stays with the app it feeds, not scattered in the DE-LIMP repo. The F
 |---|---|---|
 | **Spectronaut** (~96% of the corpus) | `.sne` experiment → CLI export | `spectronaut manageSNE -sne <f.sne> -n <name> -o <out> -rs FRAN.rs` → `<name>_Report_FRAN (Normal).parquet` → `corpus_ingest.py --engine spectronaut` |
 | **DIA-NN** | `out/report.parquet` | `corpus_ingest.py --engine diann <searchdir>` |
+| **FragDIA** (FragPipe 25) | `dia-quant-output/precursor.parquet` | `corpus_ingest.py --engine fragdia <fragpipe output dir>` (via `fragdia_to_corpus.py`). Not the older FragPipe DIA chain (`--engine fragpipe`, which reads the bundled DIA-NN's `report.tsv`). Run `migrations/2026-12-28_fragdia_engine.sql` first. Registered explicitly (`fran_queue.py add --engine fragdia`); the scanner does not pick FragDIA folders up by itself. No spectrum or XIC lane: FragDIA writes neither. |
 
 ## Scripts
 

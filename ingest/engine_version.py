@@ -111,6 +111,30 @@ def detect(engine: str, report_path: str | None, search_dir: str | None = None) 
             if fp and parts:
                 return f"{fp} ({', '.join(parts)})"
             return fp or (", ".join(parts) or None)
+        elif (engine or "").lower() == "fragdia":
+            # FragPipe writes every component's version at the top of fragpipe.workflow and of its
+            # log; FragDIA prints its own banner in dia-quant-output/log.txt. The result of record
+            # is dia-quant-output/precursor.parquet, so the workflow is one level up.
+            fd = fp = None
+            for root in roots:
+                for p in _first(["log.txt", os.path.join("dia-quant-output", "log.txt")], root):
+                    m = re.search(r"\bFragDIA\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)", _head(p, 2000))
+                    if m:
+                        fd = m.group(1); break
+                for p in _first(["fragpipe.workflow", os.path.join("..", "fragpipe.workflow"),
+                                 "log_*.txt", os.path.join("..", "log_*.txt")], root):
+                    h = _head(p, 4000)
+                    m = re.search(r"FragPipe version\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", h)
+                    if m and not fp:
+                        fp = m.group(1)
+                    m = re.search(r"FragDIA version\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", h)
+                    if m and not fd:
+                        fd = m.group(1)
+                if fd and fp:
+                    break
+            if fd and fp:
+                return f"{fd} (FragPipe {fp})"
+            return fd or (f"FragPipe {fp}" if fp else None)
         elif (engine or "").lower() == "radiant":
             # Radiant/Fulcrum ships as a container, so there is no in-file banner. The pipeline
             # writes search_provenance.json next to the results; parse it rather than guessing from

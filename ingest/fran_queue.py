@@ -52,14 +52,14 @@ sys.path.insert(0, HERE)
 
 STALE_CLAIM_H = 6     # a claim older than this is abandoned and the row re-queued
 MAX_ATTEMPTS = 3      # after this many failures a row is parked for a human
-ENGINES = ("diann", "spectronaut", "fragpipe", "radiant")
+ENGINES = ("diann", "spectronaut", "fragpipe", "radiant", "fragdia")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS delimp_ingest_queue (
   id            bigserial PRIMARY KEY,
   output_dir    text NOT NULL UNIQUE,
   searchdir     text NOT NULL,
-  engine        text NOT NULL CHECK (engine IN ('diann','spectronaut','fragpipe','radiant')),
+  engine        text NOT NULL CHECK (engine IN ('diann','spectronaut','fragpipe','radiant','fragdia')),
   search_name   text,
   organism_name text,
   taxon         int,
