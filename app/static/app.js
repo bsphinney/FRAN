@@ -265,7 +265,7 @@ function drawRecent(rows){
       <span class="px-2 py-1 rounded-md text-[10px] ${statusBadge(s.status)}">${esc(s.status||'?')}</span>
     </div>`).join('');
 }
-function engBadge(e){ return {diann:'bg-accent/20 text-accent-400',sage:'bg-plum/20 text-plum',spectronaut:'bg-teal/20 text-teal',fragpipe:'bg-amber-500/20 text-amber-300'}[e]||'bg-slate-500/20 text-slate-300'; }
+function engBadge(e){ return {diann:'bg-accent/20 text-accent-400',sage:'bg-plum/20 text-plum',spectronaut:'bg-teal/20 text-teal',fragpipe:'bg-amber-500/20 text-amber-300',fragdia:'bg-pink-500/20 text-pink-300'}[e]||'bg-slate-500/20 text-slate-300'; }
 function statusBadge(s){ return {completed:'bg-emerald-500/15 text-emerald-300',running:'bg-accent/15 text-accent-400',failed:'bg-rose-500/15 text-rose-300',queued:'bg-amber-500/15 text-amber-300'}[s]||'bg-slate-500/15 text-slate-300'; }
 
 /* ---------- charts ---------- */
@@ -2914,7 +2914,7 @@ const ECOL = {a:'#00B5E2', b:'#FFBF00', both:'#6CCA98'};
 // cannot show the most useful thing when three engines ran the same file: how often TWO agree
 // against the THIRD. Two independent algorithms agreeing is far stronger evidence than one
 // engine's own confidence score, so those buckets get their own row.
-const ENG_COLOR = {spectronaut:'#0E6F79', diann:'#A8681A', fragpipe:'#2E7346', radiant:'#7C3AED'};
+const ENG_COLOR = {spectronaut:'#0E6F79', diann:'#A8681A', fragpipe:'#2E7346', radiant:'#7C3AED', fragdia:'#B4407A'};
 function eDot(e){ return `<span class="inline-block w-2 h-2 rounded-full align-middle mr-1" style="background:${ENG_COLOR[e]||'#64748b'}"></span>`; }
 
 // ---- chromatogram panel -----------------------------------------------------------------------
@@ -3229,6 +3229,11 @@ function eAllPanel(a, rb){
         <p class="text-[11px] text-slate-500 mb-3">A protein count is a peptide count passed through an inference rule.
         Watch the green shrink as the unit changes — that movement <em>is</em> the inference, not the data.</p>
         ${unitRows}
+        ${a.comparison_cut?`<p class="mt-3 text-[11px] text-slate-500">Every engine is counted at the same cut:
+        experiment-wide precursor q ≤ ${a.comparison_cut.global_precursor_q*100}%, experiment-wide protein q ≤ ${a.comparison_cut.global_protein_q*100}%,
+        run protein q ≤ ${a.comparison_cut.run_protein_q*100}%. A value an engine does not report passes.
+        ${(a.comparison_cut.by_engine||[]).map(c=>{const x=(c.n_excluded_global_precursor_q||0)+(c.n_excluded_protein_q||0);
+          return `${eDot(c.engine)}${esc(c.engine)}: ${fmt(x)} of ${fmt(c.n_precursor_rows_stored)} stored rows left out`;}).join(' · ')}</p>`:''}
       </div>
       <div>
         ${(a.group_shape||[]).length?`

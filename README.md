@@ -330,6 +330,8 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 | XIC lane — Spectronaut | ✅ shipped | from `.xic.db` |
 | XIC lane — DIA-NN | 🟡 in progress | adapter written + tested; traces being copied over |
 | XIC lane — FragPipe | ❌ not possible today | FragPipe's bundled DIA-NN runs without `--xic` |
+| Ingest: FragDIA (FragPipe 25) | 🟡 adapter written | `ingest/fragdia_to_corpus.py`; the engine must be added to the database's engine list before a search can be loaded (`ingest/migrations/2026-12-28_fragdia_engine.sql`) |
+| XIC lane — FragDIA | ❌ not built | FragDIA exports no chromatograms or observed fragments; they would have to come from FRAN's own extractor reading the raw files |
 | Federation | 🟡 built, not wired | modules and tests exist; endpoints not mounted in `main.py` |
 | Fragment/peak viewer, USI links | ⛔ deferred | needs the spectra-extraction step |
 | LICENSE | ✅ shipped | FRAN Academic License — free for academic/non-profit, commercial use needs a licence |
@@ -367,6 +369,7 @@ small queries. See **[FEDERATION.md](FEDERATION.md)**, design notes in
 | DIA-NN | ✅ `report.parquet` / `.tsv` | 🟡 `--xic` | 1.7 through 2.6 |
 | FragPipe (DIA) | ✅ `report.tsv` | ❌ | diaTracer → MSFragger → DIA-NN 1.8.2b8 |
 | Radiant / Fulcrum | ✅ fulcrum-results parquet | ❌ | mzML/Parquet only — cannot read Bruker `.d` |
+| FragDIA (FragPipe 25) | 🟡 `precursor.parquet` — adapter written and tested, no search loaded yet | ❌ writes none | FragPipe 25's own DIA engine, not the DIA-NN chain above; retention times in seconds, no library q-values |
 
 ## Contributing
 

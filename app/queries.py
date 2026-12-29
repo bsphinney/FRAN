@@ -4136,31 +4136,99 @@ def engine_run_searches(raw_basename: str) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def _engine_precursors(search_id: str, raw_basename: str, limit: int = 400000):
-    """One search's precursors for ONE acquisition. Indexed on (search_id) then filtered by run."""
-    return query(
-        """SELECT p.stripped_seq, p.charge, p.precursor_mz, p.rt, p.im, p.q_value,
-                  p.intensity, p.protein_group, p.modified_seq_proforma
-             FROM delimp_precursors p
-             JOIN raw_files rf ON rf.raw_path = p.raw_path
-            WHERE p.search_id = %s::uuid AND rf.raw_basename = %s
-            LIMIT %s""",
-        (search_id, raw_basename, limit),
-        tables=["delimp_precursors", "raw_files"], timeout_ms=60000)
+# THE COMPARISON CUT. Applied to every engine alike before anything on the comparison page is
+# counted. It exists because the engines do not hand over the same thing: Spectronaut's report is
+# already cut experiment-wide, DIA-NN's main report is cut per run only, and FragDIA's
+# precursor.parquet holds every row at run-level precursor q <= 1% while the counts FragDIA itself
+# reports also require experiment-wide precursor and protein q <= 1% and run protein q <= 5%.
+# Counting stored rows as they come overstated FragDIA's protein groups by 51% on one 8-run set
+# (3,567 stored, 2,359 reported). A missing value passes: an engine that does not report a level
+# is not punished for it. FragDIA's two peptide-level cuts are not stored, so its set here stays
+# about 1% larger than its own report (27,005 against 26,746 precursors on that set).
+_CMP_GLOBAL_PRECURSOR_Q = 0.01
+_CMP_GLOBAL_PROTEIN_Q = 0.01
+_CMP_RUN_PROTEIN_Q = 0.05
+COMPARISON_CUT = {"global_precursor_q": _CMP_GLOBAL_PRECURSOR_Q,
+                  "global_protein_q": _CMP_GLOBAL_PROTEIN_Q,
+                  "run_protein_q": _CMP_RUN_PROTEIN_Q,
+                  "missing_value": "passes"}
 
 
-def _engine_proteins(search_id: str, raw_basename: str, limit: int = 100000):
-    """One search's PROTEIN rows for one acquisition. delimp_proteins carries the gene, which
-    delimp_precursors does not, and gene is the only protein-level unit that survives the engines'
-    different grouping conventions."""
+def _over(v, cut) -> bool:
+    """True only for a real number above the cut. None and NaN pass. The columns are float32, so a
+    stored 0.05 reads back as 0.0500000007: the tolerance keeps a value AT the cut from failing."""
+    return v is not None and v == v and v > cut * (1 + 1e-6)
+
+
+def _engine_protein_rows(search_id: str, raw_basename: str, limit: int = 100000):
     return query(
-        """SELECT pr.protein_group, pr.gene, pr.n_unique_peptides
+        """SELECT pr.protein_group, pr.gene, pr.n_unique_peptides,
+                  pr.pg_q_value, pr.global_pg_q_value
              FROM delimp_proteins pr
              JOIN raw_files rf ON rf.raw_path = pr.raw_path
             WHERE pr.search_id = %s::uuid AND rf.raw_basename = %s
             LIMIT %s""",
         (search_id, raw_basename, limit),
-        tables=["delimp_proteins", "raw_files"], timeout_ms=60000)
+        tables=["delimp_proteins", "raw_files"], timeout_ms=60000) or []
+
+
+def _engine_precursor_rows(search_id: str, raw_basename: str, limit: int = 400000):
+    return query(
+        """SELECT p.stripped_seq, p.charge, p.precursor_mz, p.rt, p.im, p.q_value,
+                  p.intensity, p.protein_group, p.modified_seq_proforma,
+                  p.global_q_value, p.pg_q_value
+             FROM delimp_precursors p
+             JOIN raw_files rf ON rf.raw_path = p.raw_path
+            WHERE p.search_id = %s::uuid AND rf.raw_basename = %s
+            LIMIT %s""",
+        (search_id, raw_basename, limit),
+        tables=["delimp_precursors", "raw_files"], timeout_ms=60000) or []
+
+
+def _apply_comparison_cut(prec_rows, prot_rows):
+    """(precursor rows kept, protein rows kept, counts of what the cut removed).
+
+    Pure, so it is tested without a database. The protein-level experiment-wide q-value lives on
+    delimp_proteins, not on the precursor row, so a precursor is dropped through its protein group.
+    Doing that as a SQL join over a whole search took more than ten minutes; per run in memory it
+    is a set lookup.
+    """
+    failed = {r["protein_group"] for r in prot_rows
+              if r.get("protein_group") is not None and (_over(r.get("global_pg_q_value"), _CMP_GLOBAL_PROTEIN_Q)
+              or _over(r.get("pg_q_value"), _CMP_RUN_PROTEIN_Q))}
+    kept, n_gq, n_prot = [], 0, 0
+    for r in prec_rows:
+        if _over(r.get("global_q_value"), _CMP_GLOBAL_PRECURSOR_Q):
+            n_gq += 1
+        elif _over(r.get("pg_q_value"), _CMP_RUN_PROTEIN_Q) or r.get("protein_group") in failed:
+            n_prot += 1
+        else:
+            kept.append(r)
+    prot_kept = [r for r in prot_rows if r["protein_group"] not in failed]
+    return kept, prot_kept, {"n_precursor_rows_stored": len(prec_rows),
+                             "n_excluded_global_precursor_q": n_gq,
+                             "n_excluded_protein_q": n_prot,
+                             "n_protein_rows_stored": len(prot_rows),
+                             "n_protein_rows_excluded": len(prot_rows) - len(prot_kept)}
+
+
+def _engine_run_rows(search_id: str, raw_basename: str):
+    """One search's rows for ONE acquisition after the comparison cut: (precursors, proteins,
+    counts). Every comparison endpoint goes through here so they cannot disagree on membership."""
+    return _apply_comparison_cut(_engine_precursor_rows(search_id, raw_basename),
+                                 _engine_protein_rows(search_id, raw_basename))
+
+
+def _engine_precursors(search_id: str, raw_basename: str):
+    """One search's precursors for ONE acquisition, after the comparison cut."""
+    return _engine_run_rows(search_id, raw_basename)[0]
+
+
+def _engine_proteins(search_id: str, raw_basename: str):
+    """One search's PROTEIN rows for one acquisition, after the comparison cut. delimp_proteins
+    carries the gene, which delimp_precursors does not, and gene is the only protein-level unit
+    that survives the engines' different grouping conventions."""
+    return _engine_run_rows(search_id, raw_basename)[1]
 
 
 def _il(seq: str) -> str:
@@ -4205,8 +4273,10 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
         names = sorted(by_engine)[:6]
 
         rows: dict[str, list] = {}
+        cut_prot: dict[str, list] = {}
+        cut_n: dict[str, dict] = {}
         for e in names:
-            rows[e] = _engine_precursors(by_engine[e]["search_id"], real_rb)
+            rows[e], cut_prot[e], cut_n[e] = _engine_run_rows(by_engine[e]["search_id"], real_rb)
         names = [e for e in names if rows.get(e)]
         if len(names) < 2:
             return {"raw_basename": raw_basename, "error": "no precursors for at least two engines"}
@@ -4231,7 +4301,7 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
         # reporting convention: 19% agreement by accession against 38% by gene. Genes are the
         # fairest cross-engine unit; the group SHAPE is reported alongside so the convention itself
         # is visible instead of being mistaken for a result.
-        prot_rows = {e: (_engine_proteins(by_engine[e]["search_id"], real_rb) or []) for e in names}
+        prot_rows = {e: cut_prot[e] for e in names}
         genes, shape = {}, {}
         for e in names:
             g = set()
@@ -4383,6 +4453,8 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
                       "by_k": by_k(genes), "upset": upset(genes)}
                      if all(genes.values()) else None),
             "group_shape": [shape[e] for e in names],
+            "comparison_cut": dict(COMPARISON_CUT,
+                                   by_engine=[dict(cut_n[e], engine=e) for e in names]),
             "pairwise": {"precursor": jac(prec), "peptide": jac(pep)},
             "quant_matrix": [_pair_quant(a, b) for a, b in combinations(names, 2)],
             "consensus_quality": consensus,
@@ -4493,6 +4565,7 @@ def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "")
 
         return {
             "raw_basename": raw_basename,
+            "comparison_cut": dict(COMPARISON_CUT),
             "engine_a": {**A, "engine": a_name}, "engine_b": {**B, "engine": b_name},
             "precursor": {"both": len(both), "only_a": len(ka - kb), "only_b": len(kb - ka),
                           "jaccard": len(both)/len(ka | kb) if (ka | kb) else 0.0},

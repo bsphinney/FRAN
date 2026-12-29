@@ -260,6 +260,14 @@ def _records(report_path, engine):
         df = to_diann_frame(report_path)
         yield from _diann_rows(df)
         return
+    if engine == "fragdia":
+        # FragPipe 25's own DIA engine: precursor.parquet with FragPipe column names, retention
+        # times in seconds and no DIA-NN report at all. fragdia_to_corpus settles the units, the
+        # decoys and the modification notation, and refuses a result it cannot store correctly.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from fragdia_to_corpus import to_diann_frame as _fragdia_frame
+        yield from _diann_rows(_fragdia_frame(report_path))
+        return
     # DIA-NN 1.8/1.9 (and FragPipe's bundled 1.8.2b8) write report.tsv; 2.0+ writes parquet.
     if str(report_path).lower().endswith((".tsv", ".txt", ".csv")):
         df = pd.read_csv(report_path, sep="\t", low_memory=False)
@@ -269,7 +277,8 @@ def _records(report_path, engine):
 
 
 def _diann_rows(df):
-    """Walk a DIA-NN-shaped DataFrame -> per-precursor dicts. Shared by diann, fragpipe and radiant."""
+    """Walk a DIA-NN-shaped DataFrame -> per-precursor dicts. Shared by diann, fragpipe, radiant
+    and fragdia."""
     import pandas as pd
     def c(*names):
         for n in names:
@@ -310,6 +319,10 @@ def _diann_rows(df):
                "pep": cPEP, "empirical_quality": cEQ,
                "precursor_id_diann": cPID, "peak_fwhm": cFWHM,
                "protein_group": cPG, "gene": cGene,
+               # Only the FragDIA frame carries this (DIA-NN reports have no organism column). It
+               # feeds the organism VOTE when the search database is not readable; it is consumed
+               # into delimp_searches and never inserted into delimp_precursors.
+               "organism": c("Organism"),
                # --- per-precursor, new 2026-09-23 -------------------------------------------
                "rt_start": c("RT.Start"), "rt_stop": c("RT.Stop"),
                # DIA-NN 1.x calls it RT.Predicted and ships no iRT, so cIRT above already falls
@@ -490,6 +503,13 @@ def ingest(searchdir, engine, organism_name, taxon, name, dry, output_dir=None):
             cand = [os.path.join(searchdir, f) for f in
                     ("dia-quant-output/report.tsv", "report.tsv",
                      "out/dia-quant-output/report.tsv")
+                    if os.path.exists(os.path.join(searchdir, f))]
+        elif engine == "fragdia":
+            # FragDIA's result of record. The combined_*.tsv files beside it are wide matrices
+            # and pass_2_library.tsv is the refined LIBRARY, not observations.
+            cand = [os.path.join(searchdir, f) for f in
+                    ("dia-quant-output/precursor.parquet", "precursor.parquet",
+                     "out/dia-quant-output/precursor.parquet")
                     if os.path.exists(os.path.join(searchdir, f))]
         elif engine == "radiant":
             # Prefer the RAW Spark partition directory over any pre-converted parquet: the
@@ -887,6 +907,13 @@ def ingest(searchdir, engine, organism_name, taxon, name, dry, output_dir=None):
                          len(runs), len(recs), n_protein_groups, SCHEMA_VERSION,
                          fa.get("fasta_path"), fa.get("fasta_md5"), fa.get("fasta_n_proteins"),
                          fa.get("contaminant_lib")))
+        if SEARCH_PURPOSE:
+            # An internal benchmark search is not a delivered result. There is no column for that,
+            # so it is a key in the settings record; merge, never overwrite what is there.
+            cur.execute("""UPDATE delimp_searches
+                           SET search_params_json = COALESCE(search_params_json, '{}'::jsonb)
+                                                    || jsonb_build_object('purpose', %s::text)
+                           WHERE id = %s""", (SEARCH_PURPOSE, search_id))
         n_fa_rows = write_search_fastas(cur, search_id, fa_all)
         if n_fa_rows:
             print(f"  fasta: {n_fa_rows} database(s) recorded from {fa_all.get('source')}: "
@@ -1231,6 +1258,7 @@ ALLOW_DUPLICATE = False   # set by --allow-duplicate; bypasses the raw-set dupli
 IGNORE_STALE_INGEST = False  # set by --ignore-stale-ingest; downgrades the staleness gate to a warning
 WRITE_FRAGMENTS = True    # write the observed-spectrum Lance lane (Spectronaut fragment-level reports)
 SPECTRUM_LANCE_DIR = None # dir for per-search Lance datasets (set by --lance-dir); None disables the lane
+SEARCH_PURPOSE = None     # set by --purpose (e.g. "benchmark"); stored as search_params_json->>'purpose'
 XIC_DIR = None            # dir of Spectronaut *.xic.db All-XIC dbs (set by --xic-dir); None disables the XIC lane
 XIC_LANCE_DIR = None      # where the .xic.lance datasets go (set by --xic-lance-dir); defaults to a sibling 'xic_lance' dir
 
@@ -1402,7 +1430,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("searchdir")
     ap.add_argument("--engine", default="diann",
-                    choices=["diann", "spectronaut", "fragpipe", "radiant"])
+                    choices=["diann", "spectronaut", "fragpipe", "radiant", "fragdia"])
     ap.add_argument("--organism-name", default=None)
     ap.add_argument("--taxon", type=int, default=None)
     ap.add_argument("--name", default=None)
@@ -1414,6 +1442,8 @@ if __name__ == "__main__":
     ap.add_argument("--ignore-stale-ingest", action="store_true",
                     help="ingest even though this deployment's ingest scripts do not match the "
                          "published manifest (recorded as 'RAN STALE' in delimp_component_version)")
+    ap.add_argument("--purpose", default=None,
+                    help="mark what the search is for, e.g. 'benchmark' (stored as search_params_json->>'purpose')")
     ap.add_argument("--bulk-copy", action="store_true", help="use COPY for the precursor insert (much faster on a fast PG link, e.g. HIVE)")
     ap.add_argument("--no-fragments", action="store_true", help="skip the observed-spectrum Lance lane (precursors only)")
     ap.add_argument("--lance-dir", default=None, help="dir for per-search Lance spectrum datasets (enables the observed-spectrum lane)")
@@ -1423,6 +1453,7 @@ if __name__ == "__main__":
     BULK_COPY = a.bulk_copy
     ALLOW_DUPLICATE = a.allow_duplicate
     IGNORE_STALE_INGEST = a.ignore_stale_ingest
+    SEARCH_PURPOSE = a.purpose
     WRITE_FRAGMENTS = not a.no_fragments
     SPECTRUM_LANCE_DIR = a.lance_dir
     XIC_DIR = a.xic_dir

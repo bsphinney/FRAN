@@ -543,6 +543,30 @@ def _db_from_file(name: str, path: str | None, roots: list[str]) -> dict:
     return row
 
 
+def _drop_decoy_entries(db: dict, tag: str) -> None:
+    """FragPipe searches a FASTA with reversed decoys already appended, so a plain entry count
+    reports twice the proteome (41,720 for a 20,860-entry human database). Take the decoy entries
+    back out of the counts. The md5 and content hash still describe the file as searched."""
+    path = db.get("file_path")
+    if not (tag and db.get("n_entries") and path and os.path.isfile(path)):
+        return
+    n = n_gn = 0
+    try:
+        with open(path, "rb") as fh:
+            for raw in fh:
+                if raw.startswith(b">" + tag.encode()):
+                    n += 1
+                    n_gn += 1 if _GN.search(raw.decode("utf-8", "replace")) else 0
+    except OSError:
+        return
+    if not n:
+        return
+    db["n_entries"] -= n
+    if db.get("n_gene_entries") is not None:
+        db["n_gene_entries"] -= n_gn
+    db["n_decoy_entries"] = n
+
+
 def _verify_on_disk(db: dict, roots: list[str]) -> None:
     """Attach file_path/file_md5 to a .sne database only for a file whose CONTENT matches: a
     FASTA with the right name beside the .sne is not proof (proteomes get re-downloaded under
@@ -613,6 +637,19 @@ def _detect_all(engine, report_path, search_dir, search_roots):
                 if names:
                     return {"databases": [_db_from_file(n.strip(), None, extra) for n in names],
                             "source": "sn_setup", "source_path": p}
+        return None
+    if eng == "fragdia":
+        # FragDIA has no DIA-NN log. The database is `database.db-path` in fragpipe.workflow,
+        # beside or one level above dia-quant-output/.
+        for root in roots:
+            for p in _first(["fragpipe.workflow", os.path.join("..", "fragpipe.workflow")], root):
+                m = re.search(r"^database\.db-path=(.+)$", _head(p), re.M)
+                if m and m.group(1).strip():
+                    x = m.group(1).strip().replace("\\:", ":").replace("\\\\", "/")
+                    db = _db_from_file(x, x, extra)
+                    t = re.search(r"^database\.decoy-tag=(.*)$", _head(p), re.M)
+                    _drop_decoy_entries(db, (t.group(1).strip() if t else "") or "rev_")
+                    return {"databases": [db], "source": "fragpipe_workflow", "source_path": p}
         return None
     # DIA-NN's log, and everything that embeds DIA-NN: FragPipe's bundled copy writes the same
     # log, and Radiant/Fulcrum is a container around one. engine_version.py falls through to the

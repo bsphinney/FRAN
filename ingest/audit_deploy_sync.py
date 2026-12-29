@@ -52,7 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # backfills and audits are run by hand by someone who will see the traceback, and adding them
 # would grow the closure to most of the directory and make the distinction meaningless.
 ENTRY_POINTS = ("corpus_ingest.py", "auto_ingest.py", "spectronaut_to_corpus.py",
-                "radiant_to_corpus.py", "publish_manifest.py", "versions.py",
+                "radiant_to_corpus.py", "fragdia_to_corpus.py", "publish_manifest.py", "versions.py",
                 "sne_export.py")
 
 
