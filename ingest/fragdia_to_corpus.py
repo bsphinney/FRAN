@@ -22,8 +22,11 @@ What this module settles, and why each matters:
    `Library Precursor Q Value` is not documented to mean the same thing, so it is not mapped.
    Those corpus columns stay NULL -- never 0.0, which would claim perfect library confidence.
 
-4. NO NON-NORMALISED QUANTITY. `Intensity` is FragDIA's normalised, blended MS1/MS2 value, so it
-   goes to Precursor.Normalised only. Precursor.Quantity is left out, so `intensity` stays NULL.
+4. QUANTITIES. `Intensity` is FragDIA's normalised, blended MS1/MS2 value and goes to
+   Precursor.Normalised. `MS2 Raw Intensity` (non-normalised, fragment level) goes to
+   Precursor.Quantity and `MS1 Raw Intensity` / `MS1 Intensity` to Ms1.Area / Ms1.Normalised, so
+   the corpus holds every quantity FragDIA wrote. Run-level protein MaxLFQ is read from
+   combined_protein.tsv. With 2 runs FragDIA leaves `Intensity` empty; the raw values still load.
 
 5. CONTAMINANTS. `Is Contaminant` was False on all 1,320,590 rows although 2,420 rows sit in
    `Cont_` protein groups. The flag is ignored; the corpus decides from the accession prefix, the
@@ -154,6 +157,34 @@ def decoy_tag(report_path: str) -> str:
     return "rev_"
 
 
+def protein_maxlfq(report_path: str) -> dict | None:
+    """(run, Protein ID) -> MaxLFQ intensity from the combined_protein.tsv beside the result, or
+    None when the file is absent. Zero means "not quantified in this run" there, so zeros are
+    dropped rather than stored as a quantity of 0."""
+    path = os.path.join(os.path.dirname(os.path.abspath(report_path)), "combined_protein.tsv")
+    if not os.path.exists(path):
+        return None
+    import csv
+    out = {}
+    with open(path, newline="", errors="replace") as fh:
+        rd = csv.reader(fh, delimiter="\t")
+        head = next(rd, [])
+        suffix = " MaxLFQ Intensity"
+        cols = [(i, clean_run(h[:-len(suffix)])) for i, h in enumerate(head) if h.endswith(suffix)]
+        if "Protein ID" not in head or not cols:
+            return None
+        pid = head.index("Protein ID")
+        for row in rd:
+            for i, run in cols:
+                try:
+                    v = float(row[i])
+                except (ValueError, IndexError):
+                    continue
+                if v > 0:
+                    out[(run, row[pid])] = v
+    return out
+
+
 def to_diann_frame(report_path: str, q_max: float = 0.01):
     """FragDIA precursor.parquet -> a DataFrame with DIA-NN column names, ready for corpus_ingest.
 
@@ -163,6 +194,7 @@ def to_diann_frame(report_path: str, q_max: float = 0.01):
     miss = [c for c in REQUIRED if c not in src.columns]
     if miss:
         raise Refused(f"{report_path} is not a FragDIA precursor table: missing {', '.join(miss)}")
+    protein_table = protein_maxlfq(report_path)
     n_in = len(src)
 
     tag = decoy_tag(report_path)
@@ -234,7 +266,30 @@ def to_diann_frame(report_path: str, q_max: float = 0.01):
     df["Global.PG.Q.Value"] = src["Global Protein Q Value"]
     if col("Probability") is not None:
         df["PEP"] = 1.0 - src["Probability"]
-    df["Precursor.Normalised"] = src["Intensity"]          # no Precursor.Quantity: see header, 4
+    df["Precursor.Normalised"] = src["Intensity"]          # the blended, normalised value: header, 4
+    # FragDIA 0.13.0 also writes the values `Intensity` is blended from. The RAW ones are stored
+    # where the corpus keeps non-normalised quantities, so a later comparison never has to go back
+    # to the result file: MS2 Raw Intensity is the fragment-level quantity (what DIA-NN calls
+    # Precursor.Quantity), MS1 Raw Intensity the precursor-level area. Absent in older results.
+    if col("MS2 Raw Intensity") is not None:
+        df["Precursor.Quantity"] = src["MS2 Raw Intensity"]
+    if col("MS1 Raw Intensity") is not None:
+        df["Ms1.Area"] = src["MS1 Raw Intensity"]
+    if col("MS1 Intensity") is not None:
+        df["Ms1.Normalised"] = src["MS1 Intensity"]
+    # Library RT: stored as the predicted RT only if it is demonstrably in MINUTES on this
+    # gradient (median |library - apex| under 15% of the apex span). A library on another scale
+    # (iRT) stays out rather than being stored as minutes.
+    if col("Library Retention Time") is not None and len(src):
+        lib = src["Library Retention Time"].astype(float)
+        apex = src["Apex Retention Time"].astype(float) / 60.0
+        span = float(apex.max() - apex.min()) or 1.0
+        if float((lib - apex).abs().median()) <= 0.15 * span:
+            df["Predicted.RT"] = lib
+    if protein_table is not None:
+        # run-level MaxLFQ protein quantity from combined_protein.tsv, keyed (run, Protein ID)
+        key = list(zip(src["Spectrum File"].map(clean_run), src["Protein ID"].astype(str)))
+        df["PG.MaxLFQ"] = [protein_table.get(k) for k in key]
     if col("Is Unique") is not None:
         df["Proteotypic"] = src["Is Unique"].map(lambda v: None if pd.isna(v) else int(bool(v)))
 
@@ -280,7 +335,10 @@ def to_diann_frame(report_path: str, q_max: float = 0.01):
           f"{dup:,} duplicates -> {len(df):,}; runs={stats['runs']}; "
           f"{stats['precursors']:,} precursors, {stats['protein_groups']:,} protein groups; "
           f"{n_cont:,} contaminant rows; {stats['modified_rows']:,} modified; "
-          f"RT seconds -> minutes; library q-values and raw quantity left NULL", flush=True)
+          f"RT seconds -> minutes; library q-values left NULL; "
+          f"raw quantity {'stored' if 'Precursor.Quantity' in df else 'absent'}, "
+          f"protein MaxLFQ {'stored' if 'PG.MaxLFQ' in df else 'absent'}, "
+          f"predicted RT {'stored' if 'Predicted.RT' in df else 'left NULL'}", flush=True)
     return df
 
 

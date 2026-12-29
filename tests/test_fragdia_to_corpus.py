@@ -86,7 +86,7 @@ def test_decoys_dropped_by_flag_and_by_tag(tmp_path):
     assert d.attrs["fragdia"]["decoy_tag"] == "dcy_"
 
 
-def test_no_library_q_values_and_no_raw_quantity(tmp_path):
+def test_no_library_q_values_and_no_raw_quantity_when_absent(tmp_path):
     d = _frame(tmp_path, [_row()])
     for absent in ("Lib.Q.Value", "Lib.PG.Q.Value", "Precursor.Quantity"):
         assert absent not in d.columns
@@ -240,3 +240,40 @@ def test_version_and_database_from_the_workflow(tmp_path):
     assert db["file_name"] == "db.fas"
     # FragPipe's FASTA carries its decoys; they are not proteins of the database.
     assert db["n_entries"] == 2 and db["n_decoy_entries"] == 2
+
+
+def test_raw_quantities_predicted_rt_and_protein_maxlfq_are_kept(tmp_path):
+    out = tmp_path / "out" / "dia-quant-output"
+    out.mkdir(parents=True)
+    (out / "combined_protein.tsv").write_text(
+        "Protein\tProtein ID\trun_A Intensity\trun_A MaxLFQ Intensity\trun_B MaxLFQ Intensity\n"
+        "sp|P00001|ONE_HUMAN\tP00001\t10\t777.5\t0\n")
+    rows = [_row(**{"MS2 Raw Intensity": 900.0, "MS1 Raw Intensity": 4000.0, "MS1 Intensity": 3900.0,
+                    "Library Retention Time": 20.4}),
+            _row(**{"Spectrum File": "run_B", "MS2 Raw Intensity": 800.0, "MS1 Raw Intensity": 3000.0,
+                    "MS1 Intensity": 2900.0, "Library Retention Time": 10.1,
+                    "Apex Retention Time": 600.0, "Retention Time Start": 590.0,
+                    "Retention Time End": 610.0})]
+    p = out / "precursor.parquet"
+    pd.DataFrame(rows).to_parquet(p)
+    d = fd.to_diann_frame(str(p)).set_index("Run")
+    assert d.loc["run_A", "Precursor.Quantity"] == pytest.approx(900.0)
+    assert d.loc["run_A", "Ms1.Area"] == pytest.approx(4000.0)
+    assert d.loc["run_A", "Ms1.Normalised"] == pytest.approx(3900.0)
+    assert d.loc["run_A", "PG.MaxLFQ"] == pytest.approx(777.5)
+    assert pd.isna(d.loc["run_B", "PG.MaxLFQ"])          # 0 there means "not quantified"
+    assert "Predicted.RT" in d.columns
+
+
+def test_library_rt_on_another_scale_is_not_stored_as_minutes(tmp_path):
+    d = _frame(tmp_path, [_row(**{"Library Retention Time": 95.0}),
+                          _row(**{"Peptide": "AAADLMAYAEAHAK", "Modified Peptide": "AAADLMAYAEAHAK",
+                                  "Calculated Peptide Mass": _mass("AAADLMAYAEAHAK"),
+                                  "Library Retention Time": -20.0, "Apex Retention Time": 1300.0})])
+    assert "Predicted.RT" not in d.columns
+
+
+def test_empty_blended_intensity_still_loads_the_raw_quantity(tmp_path):
+    d = _frame(tmp_path, [_row(**{"Intensity": float("nan"), "MS2 Raw Intensity": 55.0})])
+    assert pd.isna(d["Precursor.Normalised"].iloc[0])
+    assert d["Precursor.Quantity"].iloc[0] == pytest.approx(55.0)
