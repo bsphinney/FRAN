@@ -110,6 +110,12 @@ def build_rows(src, frags: dict, cache, run: str, raw_path: str, search_id, sear
     return rows, stats
 
 
+def _chunk(job):
+    src, frags, cache_dir, run, raw_path, sid, sname = job
+    import xic_extractor as X
+    return build_rows(src, frags, X.Cache(cache_dir), run, raw_path, sid, sname, X)
+
+
 def run_slice(precursor: str, run: str, q_max: float):
     import pandas as pd
     from fragdia_to_corpus import clean_run, modified_sequence
@@ -154,9 +160,29 @@ def cmd_extract(a):
     print(f"library fragments for {len(frags):,} of {len(wanted):,} precursors "
           f"({time.time() - t0:.0f}s); extractor {X.VERSION} ppm={X.PPM} im_tol={X.IM_TOL} "
           f"rt_half={X.RT_HALF}s points={X.N_POINTS} frag_channels={X.N_FRAG_CHANNELS}")
+    # RT ORDER, IN CONTIGUOUS CHUNKS. The cache is memory-mapped from network storage and a
+    # precursor reads the events of the ~20 s around its apex. In report order every read lands
+    # somewhere new: measured 539 ms per precursor with the CPU 65% idle. Sorted by RT,
+    # neighbouring precursors read the same pages; each worker takes one stretch of the gradient.
+    src = src.sort_values("rt_s", kind="stable").reset_index(drop=True)
     cache = X.Cache(a.cache)
+    ms2_corrected = bool(getattr(cache, "ms2_rt_corrected", False))
     t1 = time.time()
-    rows, st = build_rows(src, frags, cache, a.run, a.raw_path or "", a.search_id, a.search_name, X)
+    n_w = max(1, min(a.workers, len(src) // 500 or 1))
+    if n_w == 1:
+        rows, st = build_rows(src, frags, cache, a.run, a.raw_path or "", a.search_id, a.search_name, X)
+    else:
+        del cache
+        import multiprocessing as mp
+        step = -(-len(src) // n_w)
+        jobs = [(src.iloc[i:i + step], frags, a.cache, a.run, a.raw_path or "", a.search_id, a.search_name)
+                for i in range(0, len(src), step)]
+        rows, st = [], {}
+        with mp.get_context("fork").Pool(n_w) as pool:
+            for r, s_ in pool.imap(_chunk, jobs):
+                rows += r
+                for k, v in s_.items():
+                    st[k] = st.get(k, 0) + v
     dt = time.time() - t1
     ntr = sum(r["n_traces"] for r in rows)
     print(f"extracted {len(rows):,} precursors / {ntr:,} traces in {dt:.0f}s "
@@ -168,7 +194,7 @@ def cmd_extract(a):
             "im_tol": str(X.IM_TOL), "rt_half_s": str(X.RT_HALF), "n_points": str(X.N_POINTS),
             "frag_channels": str(X.N_FRAG_CHANNELS), "coordinates": "fragdia precursor.parquet",
             "fragments": "fragdia pass_2_library.tsv, strongest first",
-            "ms2_rt_corrected": str(bool(getattr(cache, "ms2_rt_corrected", False))),
+            "ms2_rt_corrected": str(ms2_corrected),
             "skipped": json.dumps(st)}
     tbl = pa.Table.from_pylist(rows, schema=xic_lance.SCHEMA).replace_schema_metadata(meta)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -242,6 +268,7 @@ def main():
     e.add_argument("--out", required=True); e.add_argument("--raw-path", default="")
     e.add_argument("--search-id", default=""); e.add_argument("--search-name", default="")
     e.add_argument("--q-max", type=float, default=0.01); e.add_argument("--limit", type=int, default=0)
+    e.add_argument("--workers", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "1")))
     e.set_defaults(fn=cmd_extract)
     m = sub.add_parser("merge")
     m.add_argument("--shards", required=True); m.add_argument("--out", required=True)

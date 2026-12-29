@@ -53,6 +53,12 @@ SOURCES = [("precursor_table", "dia-quant-output/precursor.parquet"),
            ("gene_table", "dia-quant-output/combined_gene.tsv"),
            ("refined_library", "dia-quant-output/pass_2_library.tsv"),
            ("engine_log", "dia-quant-output/log.txt"),
+           ("peptide_table", "dia-quant-output/combined_peptide.tsv"),
+           ("precursor_matrix", "dia-quant-output/combined_precursor.tsv"),
+           ("engine_report_pdf", "dia-quant-output/fragdia-report.pdf"),
+           ("predicted_library", "fragpipe-predicted-speclib.parquet"),
+           ("digest_params", "fragger_digest.params"),
+           ("sdrf", "sdrf.tsv"),
            ("workflow", "fragpipe.workflow"),
            ("experiment_annotation", "experiment_annotation.tsv")]
 
@@ -86,6 +92,73 @@ def workflow_settings(path: str) -> dict:
     return out
 
 
+_NUM = lambda x: int(x.replace(",", ""))   # noqa: E731
+
+
+def engine_log(path: str) -> dict:
+    """What FragDIA itself says about the search, from dia-quant-output/log.txt: its own
+    identification counts (which apply filters the result file does not -- see
+    fragdia_to_corpus header, 3b), and per run the counts, mass offsets, isolation range and cycle
+    time. Stored so the engine's reported numbers never have to be re-derived or re-read."""
+    out, runs, cur_run, in_table = {}, {}, None, False
+    try:
+        lines = open(path, errors="replace").read().splitlines()
+    except OSError:
+        return {}
+    for ln in lines:
+        t = ln.split("] ", 1)[-1]
+        m = re.match(r"\s*Run \d+/\d+: (\S+)", t)
+        if m:
+            cur_run = m.group(1); runs.setdefault(cur_run, {}); continue
+        m = re.match(r"\s*Isolation windows over ([\d.]+)-([\d.]+) m/z, cycle ([\d.]+) s", t)
+        if m and cur_run:
+            runs[cur_run].update(isolation_mz_min=float(m.group(1)), isolation_mz_max=float(m.group(2)),
+                                 cycle_time_s=float(m.group(3))); continue
+        m = re.match(r"\s*Mass offsets: MS1 ([+-][\d.]+) ppm, MS2 ([+-][\d.]+) ppm", t)
+        if m and cur_run:
+            runs[cur_run].update(ms1_offset_ppm=float(m.group(1)), ms2_offset_ppm=float(m.group(2))); continue
+        m = re.match(r"FragDIA (\S+) \((\w+),", t)
+        if m:
+            out["fragdia_build"] = f"{m.group(1)} ({m.group(2)})"; continue
+        m = re.match(r"Done in (.+?), peak memory ([\d.]+) GB", t)
+        if m:
+            out["runtime"] = m.group(1); out["peak_memory_gb"] = float(m.group(2)); continue
+        m = re.match(r"Identified: ([\d,]+) precursors, ([\d,]+) peptides, ([\d,]+) protein groups, ([\d,]+) genes", t)
+        if m:
+            out["reported"] = dict(zip(("precursors", "peptides", "protein_groups", "genes"), map(_NUM, m.groups()))); continue
+        m = re.match(r"Modification forms: ([\d,]+) of ([\d,]+) precursors confirmed", t)
+        if m:
+            out["modification_forms_confirmed"] = [_NUM(m.group(1)), _NUM(m.group(2))]; continue
+        if re.match(r"\s*Run\s+precursors\s+peptides\s+protein groups", t):
+            in_table = True; continue
+        if in_table:
+            m = re.match(r"\s*(\S+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s*$", t)
+            if m:
+                runs.setdefault(m.group(1), {}).update(precursors=_NUM(m.group(2)), peptides=_NUM(m.group(3)),
+                                                       protein_groups=_NUM(m.group(4)))
+            else:
+                in_table = False
+    if runs:
+        out["runs"] = runs
+    if out.get("reported"):
+        out["reported_filters"] = ("FragDIA's counts apply run+global precursor q, run+global peptide q, "
+                                   "global protein q (1%) and run protein q (5%); the corpus rows are the "
+                                   "result file's (run precursor q 1%)")
+    return out
+
+
+def kv_file(path: str) -> dict:
+    out = {}
+    try:
+        for ln in open(path, errors="replace"):
+            k, sep, v = ln.partition("=")
+            if sep and not ln.lstrip().startswith("#") and "Thread" not in k and "/" not in v:
+                out[k.strip()] = v.split("#")[0].strip()
+    except OSError:
+        pass
+    return out
+
+
 def params(m: dict) -> dict:
     taxa = [int(t) for t in re.split(r"[;,\s]+", m.get("taxon_id") or "") if t.isdigit()]
     ids = [x for x in re.split(r"[;,\s]+", m.get("fran_diann_search_ids") or "") if re.fullmatch(r"[0-9a-f-]{8,36}", x)]
@@ -98,7 +171,10 @@ def params(m: dict) -> dict:
                       "fragdia": m.get("fragdia_version")},
          "library_note": m.get("quant_note"),
          "precursor_parquet_sha256": m.get("parquet_sha256"),
-         "settings": workflow_settings(m.get("fragpipe_workflow") or "")}
+         "settings": workflow_settings(m.get("fragpipe_workflow") or ""),
+         "library_prediction": kv_file(os.path.join(m.get("fragdia_out") or "", "transfer_learning_params.txt")),
+         "library_digest": kv_file(os.path.join(m.get("fragdia_out") or "", "fragcast.meta")),
+         "engine_log": engine_log(os.path.join(m.get("fragdia_out") or "", "dia-quant-output", "log.txt"))}
     return {k: v for k, v in p.items() if v not in (None, "", [], {})}
 
 
@@ -267,7 +343,9 @@ def main():
     print(f"  raw_files rows filled: {report['raw_filled']}/{len(mine)}; sample rows filled: "
           f"{report['sample_filled']} (tissue on {report['tissue']}); runs with no source row: "
           f"{report['no_source']}; conflicts: {report['conflicts']}; provenance rows updated: {prov}; "
-          f"sources recorded: {n_src}; settings keys: {len(p.get('settings', {}))}")
+          f"sources recorded: {n_src}; settings keys: {len(p.get('settings', {}))}; "
+          f"engine-reported: {p.get('engine_log', {}).get('reported')}; "
+          f"runs with mass offsets: {sum(1 for v in p.get('engine_log', {}).get('runs', {}).values() if 'ms1_offset_ppm' in v)}")
     # what is STILL empty after this, so it is said now and not found by a health scan later
     cur.execute("""SELECT count(*) AS runs, count(rf.instrument_model) AS instrument, count(rf.hive_path) AS hive_path,
                           count(sm.organism_taxon_id) AS organism, count(sm.tissue_name) AS tissue

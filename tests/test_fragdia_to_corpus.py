@@ -88,8 +88,9 @@ def test_decoys_dropped_by_flag_and_by_tag(tmp_path):
 
 def test_no_library_q_values_and_no_raw_quantity_when_absent(tmp_path):
     d = _frame(tmp_path, [_row()])
-    for absent in ("Lib.Q.Value", "Lib.PG.Q.Value", "Precursor.Quantity"):
+    for absent in ("Lib.PG.Q.Value", "Precursor.Quantity"):
         assert absent not in d.columns
+    assert d["Lib.Q.Value"].iloc[0] == pytest.approx(0.0)      # one run: constant by definition
     assert d["Precursor.Normalised"].iloc[0] == pytest.approx(1234.5)
 
 
@@ -212,7 +213,8 @@ def test_corpus_ingest_reads_a_fragdia_result(tmp_path):
     assert x["rt"] == pytest.approx(1216.2 / 60) and x["im"] == pytest.approx(0.92)
     assert x["normalized_intensity"] == pytest.approx(1234.5)
     assert x["intensity"] is None                       # no non-normalised quantity
-    assert x["lib_q_value"] is None and x["lib_pg_q_value"] is None   # NULL, never 0.0
+    assert x["lib_q_value"] == pytest.approx(0.0)       # FragDIA's own value, constant per precursor
+    assert x["lib_pg_q_value"] is None                  # no equivalent: NULL, never 0.0
     assert x["organism"] == "Homo sapiens" and x["protein_group"] == "P00001"
     ci._warn_unmapped_record_keys(x)                    # every key has somewhere to go
 
@@ -277,3 +279,20 @@ def test_empty_blended_intensity_still_loads_the_raw_quantity(tmp_path):
     d = _frame(tmp_path, [_row(**{"Intensity": float("nan"), "MS2 Raw Intensity": 55.0})])
     assert pd.isna(d["Precursor.Normalised"].iloc[0])
     assert d["Precursor.Quantity"].iloc[0] == pytest.approx(55.0)
+
+
+def test_library_q_that_varies_by_run_is_not_a_library_value(tmp_path):
+    d = _frame(tmp_path, [_row(**{"Library Precursor Q Value": 0.001}),
+                          _row(**{"Spectrum File": "run_B", "Library Precursor Q Value": 0.004})])
+    assert "Lib.Q.Value" not in d.columns
+
+
+def test_gene_maxlfq_and_protein_pep(tmp_path):
+    out = tmp_path / "out" / "dia-quant-output"
+    out.mkdir(parents=True)
+    (out / "combined_gene.tsv").write_text("Gene\tProteins\trun_A MaxLFQ Intensity\nONE\tx\t42.5\n")
+    p = out / "precursor.parquet"
+    pd.DataFrame([_row(**{"Protein Probability": 0.99})]).to_parquet(p)
+    d = fd.to_diann_frame(str(p))
+    assert d["Genes.MaxLFQ"].iloc[0] == pytest.approx(42.5)
+    assert d["PG.PEP"].iloc[0] == pytest.approx(0.01)

@@ -18,9 +18,17 @@ What this module settles, and why each matters:
    counted. (This result was written with report-decoys=false and has none; a result written with
    it on would otherwise enter as identifications -- the Radiant bug class.)
 
-3. NO LIBRARY Q-VALUES. FragDIA has no equivalent of DIA-NN's Lib.Q.Value / Lib.PG.Q.Value. Its
-   `Library Precursor Q Value` is not documented to mean the same thing, so it is not mapped.
-   Those corpus columns stay NULL -- never 0.0, which would claim perfect library confidence.
+3. LIBRARY Q-VALUE. `Library Precursor Q Value` is undocumented. It is stored as Lib.Q.Value only
+   when it is constant per precursor across runs on the result at hand (a library-entry
+   property); otherwise it stays NULL -- never 0.0, which would claim perfect library
+   confidence. There is no Lib.PG.Q.Value equivalent.
+
+3b. WHAT FRAGDIA REPORTS vs WHAT THE FILE HOLDS. precursor.parquet holds every row at run
+   precursor q <= 1%. FragDIA's own counts and combined_* tables apply more: global precursor q,
+   run AND global PEPTIDE q, global protein q (1%) and run protein q (5%) -- measured: 28,580
+   precursors in the file, 26,746 reported. The corpus keeps the file's rows (as it does for
+   DIA-NN's main report) and the q-values to filter them, EXCEPT the two peptide q-values, for
+   which it has no column; the engine's own counts are recorded by fragdia_complete.py.
 
 4. QUANTITIES. `Intensity` is FragDIA's normalised, blended MS1/MS2 value and goes to
    Precursor.Normalised. `MS2 Raw Intensity` (non-normalised, fragment level) goes to
@@ -157,11 +165,12 @@ def decoy_tag(report_path: str) -> str:
     return "rev_"
 
 
-def protein_maxlfq(report_path: str) -> dict | None:
+def protein_maxlfq(report_path: str, table: str = "combined_protein.tsv", key: str = "Protein ID") -> dict | None:
     """(run, Protein ID) -> MaxLFQ intensity from the combined_protein.tsv beside the result, or
     None when the file is absent. Zero means "not quantified in this run" there, so zeros are
-    dropped rather than stored as a quantity of 0."""
-    path = os.path.join(os.path.dirname(os.path.abspath(report_path)), "combined_protein.tsv")
+    dropped rather than stored as a quantity of 0. With table/key it reads combined_gene.tsv the
+    same way."""
+    path = os.path.join(os.path.dirname(os.path.abspath(report_path)), table)
     if not os.path.exists(path):
         return None
     import csv
@@ -171,9 +180,9 @@ def protein_maxlfq(report_path: str) -> dict | None:
         head = next(rd, [])
         suffix = " MaxLFQ Intensity"
         cols = [(i, clean_run(h[:-len(suffix)])) for i, h in enumerate(head) if h.endswith(suffix)]
-        if "Protein ID" not in head or not cols:
+        if key not in head or not cols:
             return None
-        pid = head.index("Protein ID")
+        pid = head.index(key)
         for row in rd:
             for i, run in cols:
                 try:
@@ -195,6 +204,7 @@ def to_diann_frame(report_path: str, q_max: float = 0.01):
     if miss:
         raise Refused(f"{report_path} is not a FragDIA precursor table: missing {', '.join(miss)}")
     protein_table = protein_maxlfq(report_path)
+    gene_table = protein_maxlfq(report_path, "combined_gene.tsv", "Gene")
     n_in = len(src)
 
     tag = decoy_tag(report_path)
@@ -290,6 +300,18 @@ def to_diann_frame(report_path: str, q_max: float = 0.01):
         # run-level MaxLFQ protein quantity from combined_protein.tsv, keyed (run, Protein ID)
         key = list(zip(src["Spectrum File"].map(clean_run), src["Protein ID"].astype(str)))
         df["PG.MaxLFQ"] = [protein_table.get(k) for k in key]
+    if gene_table is not None:
+        key = list(zip(src["Spectrum File"].map(clean_run), src["Gene"].astype(str)))
+        df["Genes.MaxLFQ"] = [gene_table.get(k) for k in key]
+    if col("Protein Probability") is not None:
+        df["PG.PEP"] = 1.0 - src["Protein Probability"].astype(float)
+    # `Library Precursor Q Value`: stored as the library-entry q-value ONLY if it behaves like
+    # one on this result, i.e. it is the same number for a precursor in every run. If it varies by
+    # run it is something else and stays out (never guessed into Lib.Q.Value).
+    if col("Library Precursor Q Value") is not None and len(src):
+        per = src.groupby(["Modified Peptide", "Charge"])["Library Precursor Q Value"].nunique(dropna=False)
+        if int(per.max()) == 1:
+            df["Lib.Q.Value"] = src["Library Precursor Q Value"]
     if col("Is Unique") is not None:
         df["Proteotypic"] = src["Is Unique"].map(lambda v: None if pd.isna(v) else int(bool(v)))
 
@@ -335,7 +357,7 @@ def to_diann_frame(report_path: str, q_max: float = 0.01):
           f"{dup:,} duplicates -> {len(df):,}; runs={stats['runs']}; "
           f"{stats['precursors']:,} precursors, {stats['protein_groups']:,} protein groups; "
           f"{n_cont:,} contaminant rows; {stats['modified_rows']:,} modified; "
-          f"RT seconds -> minutes; library q-values left NULL; "
+          f"RT seconds -> minutes; library q-value {'stored' if 'Lib.Q.Value' in df else 'left NULL'}; "
           f"raw quantity {'stored' if 'Precursor.Quantity' in df else 'absent'}, "
           f"protein MaxLFQ {'stored' if 'PG.MaxLFQ' in df else 'absent'}, "
           f"predicted RT {'stored' if 'Predicted.RT' in df else 'left NULL'}", flush=True)
