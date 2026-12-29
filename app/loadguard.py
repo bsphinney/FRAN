@@ -32,7 +32,7 @@ before this was written the WHOLE site sent a median of 3.5 MB and at most 22 MB
 3,500 requests. A client over its allowance gets 429 with Retry-After until enough has aged out.
 
     tier                      bytes / 24 h                      requests / 24 h
-    no key (per address)      FRAN_API_DAILY_MB          100    FRAN_API_DAILY_REQUESTS          20000
+    no key (per address)      FRAN_API_DAILY_MB           25    FRAN_API_DAILY_REQUESTS           5000
     approved key              FRAN_API_DAILY_MB_KEY      250    FRAN_API_DAILY_REQUESTS_KEY      20000
     staff key                 FRAN_API_DAILY_MB_STAFF   1000    FRAN_API_DAILY_REQUESTS_STAFF    50000
 
@@ -40,6 +40,9 @@ A key counts only if it is a real one (mcp_keys.resolve_key); a made-up X-FRAN-K
 no key, so inventing keys does not mint fresh allowances. The counts live in this process: a
 restart or deploy clears them, and a client spread over many addresses is not one client here.
 Those two need the platform's edge, not this file.
+
+The no-key allowance is just above the whole site's busiest day. A class of 30 behind one campus
+address can reach it: raise FRAN_API_DAILY_MB for the day, or give the class a key.
 """
 from __future__ import annotations
 
@@ -107,7 +110,7 @@ class LoadGuard:
         mb = 1024 * 1024
         # tier -> (in flight, bytes per 24 h, requests per 24 h)
         self.tiers = {
-            "ip": (self.per_ip, _env("FRAN_API_DAILY_MB", 100) * mb, _env("FRAN_API_DAILY_REQUESTS", 20000)),
+            "ip": (self.per_ip, _env("FRAN_API_DAILY_MB", 25) * mb, _env("FRAN_API_DAILY_REQUESTS", 5000)),
             "key": (self.per_key, _env("FRAN_API_DAILY_MB_KEY", 250) * mb,
                     _env("FRAN_API_DAILY_REQUESTS_KEY", 20000)),
             "staff": (self.per_key, _env("FRAN_API_DAILY_MB_STAFF", 1000) * mb,

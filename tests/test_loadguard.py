@@ -252,3 +252,11 @@ def test_tiers_have_their_own_allowances_and_ids_do_not_hold_the_key(monkeypatch
         assert n == {"ip": 2, "key": 4, "staff": 6}
         assert not any("fran_" in k for k in g._spent)
     asyncio.run(go())
+
+
+def test_default_allowances(monkeypatch):
+    for k in ("FRAN_API_DAILY_MB", "FRAN_API_DAILY_REQUESTS", "FRAN_API_DAILY_MB_KEY", "FRAN_API_DAILY_MB_STAFF"):
+        monkeypatch.delenv(k, raising=False)
+    t = LoadGuard(None).tiers
+    mb = 1024 * 1024
+    assert t["ip"][1:] == (25 * mb, 5000) and t["key"][1] == 250 * mb and t["staff"][1] == 1000 * mb
