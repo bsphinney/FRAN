@@ -907,6 +907,13 @@ def ingest(searchdir, engine, organism_name, taxon, name, dry, output_dir=None):
                          len(runs), len(recs), n_protein_groups, SCHEMA_VERSION,
                          fa.get("fasta_path"), fa.get("fasta_md5"), fa.get("fasta_n_proteins"),
                          fa.get("contaminant_lib")))
+        if SEARCH_PURPOSE:
+            # An internal benchmark search is not a delivered result. There is no column for that,
+            # so it is a key in the settings record; merge, never overwrite what is there.
+            cur.execute("""UPDATE delimp_searches
+                           SET search_params_json = COALESCE(search_params_json, '{}'::jsonb)
+                                                    || jsonb_build_object('purpose', %s::text)
+                           WHERE id = %s""", (SEARCH_PURPOSE, search_id))
         n_fa_rows = write_search_fastas(cur, search_id, fa_all)
         if n_fa_rows:
             print(f"  fasta: {n_fa_rows} database(s) recorded from {fa_all.get('source')}: "
@@ -1251,6 +1258,7 @@ ALLOW_DUPLICATE = False   # set by --allow-duplicate; bypasses the raw-set dupli
 IGNORE_STALE_INGEST = False  # set by --ignore-stale-ingest; downgrades the staleness gate to a warning
 WRITE_FRAGMENTS = True    # write the observed-spectrum Lance lane (Spectronaut fragment-level reports)
 SPECTRUM_LANCE_DIR = None # dir for per-search Lance datasets (set by --lance-dir); None disables the lane
+SEARCH_PURPOSE = None     # set by --purpose (e.g. "benchmark"); stored as search_params_json->>'purpose'
 XIC_DIR = None            # dir of Spectronaut *.xic.db All-XIC dbs (set by --xic-dir); None disables the XIC lane
 XIC_LANCE_DIR = None      # where the .xic.lance datasets go (set by --xic-lance-dir); defaults to a sibling 'xic_lance' dir
 
@@ -1434,6 +1442,8 @@ if __name__ == "__main__":
     ap.add_argument("--ignore-stale-ingest", action="store_true",
                     help="ingest even though this deployment's ingest scripts do not match the "
                          "published manifest (recorded as 'RAN STALE' in delimp_component_version)")
+    ap.add_argument("--purpose", default=None,
+                    help="mark what the search is for, e.g. 'benchmark' (stored as search_params_json->>'purpose')")
     ap.add_argument("--bulk-copy", action="store_true", help="use COPY for the precursor insert (much faster on a fast PG link, e.g. HIVE)")
     ap.add_argument("--no-fragments", action="store_true", help="skip the observed-spectrum Lance lane (precursors only)")
     ap.add_argument("--lance-dir", default=None, help="dir for per-search Lance spectrum datasets (enables the observed-spectrum lane)")
@@ -1443,6 +1453,7 @@ if __name__ == "__main__":
     BULK_COPY = a.bulk_copy
     ALLOW_DUPLICATE = a.allow_duplicate
     IGNORE_STALE_INGEST = a.ignore_stale_ingest
+    SEARCH_PURPOSE = a.purpose
     WRITE_FRAGMENTS = not a.no_fragments
     SPECTRUM_LANCE_DIR = a.lance_dir
     XIC_DIR = a.xic_dir
