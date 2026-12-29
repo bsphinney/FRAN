@@ -47,7 +47,7 @@ def _build_sha() -> str | None:
 
 BUILD_SHA = _build_sha()
 
-APP_VERSION = "0.27.4"  # 0.27.4: staff MCP tool missing_sample_info lists searches whose runs have no tissue; the `claude mcp add` command on /mcp-key puts the name and URL before --header (the old order failed). 0.27.3: protein page reads its peptide list from the precomputed delimp_protein_peptides (albumin took 79 s live and rendered 0 peptides); live query is the fallback. 0.27.2: gene lookups prefer the UniProt entry whose primary gene name matches (ALB gave FBF1, which lists ALB as a synonym). 0.27.1: security response headers (CSP, HSTS, nosniff, referrer, permissions), SRI on Chart.js; routes that call outside services validate input (400) and their caches are bounded. 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
+APP_VERSION = "0.27.5"  # 0.27.5: concurrency caps on /api and MCP tool calls (app/loadguard.py): requests queue per client and in total, heavy engine-comparison routes run one per client; slow requests are logged. 0.27.4: staff MCP tool missing_sample_info lists searches whose runs have no tissue; the `claude mcp add` command on /mcp-key puts the name and URL before --header (the old order failed). 0.27.3: protein page reads its peptide list from the precomputed delimp_protein_peptides (albumin took 79 s live and rendered 0 peptides); live query is the fallback. 0.27.2: gene lookups prefer the UniProt entry whose primary gene name matches (ALB gave FBF1, which lists ALB as a synonym). 0.27.1: security response headers (CSP, HSTS, nosniff, referrer, permissions), SRI on Chart.js; routes that call outside services validate input (400) and their caches are bounded. 0.27.0: MCP access is by key (staff, or approved in FRAN_API_USERS); per-address rate limit on /api/*; DB error text no longer returned to clients. 0.26.1: public MCP tools redact search names and raw paths as the REST API does (they returned real names to anonymous callers). 0.26.0: lane-backed DIA-NN XICs from blob; readable merged mod names; substring search via trigram index (once built); search-page coverage + MaxLFQ heatmap; FRAN-QC page
                         #         on every peptide — intensity_log2 has no writer and is entirely
                         #         NULL corpus-wide, so the log is now derived from `intensity`.
                         # 0.18.0: cross-engine comparison page (#engines) — agreement funnel,
@@ -373,6 +373,11 @@ class _SecurityHeaders:
         await self.app(scope, receive, _send)
 
 
+# Concurrency caps on /api/* and MCP tool calls (see app/loadguard.py). Added BEFORE the security
+# headers so that layer stays outermost and its headers also go on a 429/503 from here.
+from .loadguard import LoadGuard  # noqa: E402
+
+app.add_middleware(LoadGuard)
 app.add_middleware(_SecurityHeaders)
 
 
