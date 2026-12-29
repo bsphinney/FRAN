@@ -69,3 +69,16 @@ def test_values_exactly_at_the_cut_are_kept():
 def test_a_precursor_with_no_protein_row_is_kept():
     kept, _, _ = Q._apply_comparison_cut([P("AAA", "P9", 0.001)], [])
     assert len(kept) == 1
+
+
+def test_float32_value_at_the_cut_is_kept():
+    import struct
+    f32 = lambda v: struct.unpack("f", struct.pack("f", v))[0]
+    assert f32(0.05) > 0.05                       # the trap: what the database hands back
+    kept, pk, _ = Q._apply_comparison_cut([P("AAA", "P1", f32(0.01), f32(0.05))], [R("P1", f32(0.01), f32(0.05))])
+    assert len(kept) == 1 and len(pk) == 1
+
+
+def test_a_failing_protein_row_with_no_group_drops_nothing_else():
+    kept, _, n = Q._apply_comparison_cut([P("AAA", None, 0.001)], [R("X", 0.5) | {"protein_group": None}])
+    assert len(kept) == 1 and n["n_excluded_protein_q"] == 0

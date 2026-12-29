@@ -4155,8 +4155,9 @@ COMPARISON_CUT = {"global_precursor_q": _CMP_GLOBAL_PRECURSOR_Q,
 
 
 def _over(v, cut) -> bool:
-    """True only for a real number above the cut. None and NaN pass."""
-    return v is not None and v == v and v > cut
+    """True only for a real number above the cut. None and NaN pass. The columns are float32, so a
+    stored 0.05 reads back as 0.0500000007: the tolerance keeps a value AT the cut from failing."""
+    return v is not None and v == v and v > cut * (1 + 1e-6)
 
 
 def _engine_protein_rows(search_id: str, raw_basename: str, limit: int = 100000):
@@ -4193,8 +4194,8 @@ def _apply_comparison_cut(prec_rows, prot_rows):
     is a set lookup.
     """
     failed = {r["protein_group"] for r in prot_rows
-              if _over(r.get("global_pg_q_value"), _CMP_GLOBAL_PROTEIN_Q)
-              or _over(r.get("pg_q_value"), _CMP_RUN_PROTEIN_Q)}
+              if r.get("protein_group") is not None and (_over(r.get("global_pg_q_value"), _CMP_GLOBAL_PROTEIN_Q)
+              or _over(r.get("pg_q_value"), _CMP_RUN_PROTEIN_Q))}
     kept, n_gq, n_prot = [], 0, 0
     for r in prec_rows:
         if _over(r.get("global_q_value"), _CMP_GLOBAL_PRECURSOR_Q):
