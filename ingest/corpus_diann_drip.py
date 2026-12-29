@@ -379,11 +379,16 @@ def fasta_for(taxon):
     return None
 
 
-def prepare(row, probes, chain=True):
+def prepare(row, probes, chain=True, resolution=True):
     """Generate one search's params.cfg and raw list. Returns a batch entry, or (None, reason).
 
     chain=False is the single-shot path (one-run sets), where mass accuracy on AUTO is valid: an
-    Orbitrap resolution is passed when known, but its absence is not a reason to skip."""
+    Orbitrap resolution is passed when known, but its absence is not a reason to skip.
+
+    resolution=False withholds the Orbitrap resolution on purpose (the per-run mass accuracy
+    route). With it, estimate_params plans `measure_with_diann` and run_search puts the same
+    one-tolerance probe in front of the search that these sets already failed, then pins its
+    result over --individual-mass-acc. Without it the plan is `auto`: no probe, nothing pinned."""
     name = "%s__%s" % (row["search_name"][:60].replace("/", "_").replace(" ", "_"),
                        row["setkey"][:8])
     dest = os.path.join(OUT_ROOT, name)
@@ -404,7 +409,8 @@ def prepare(row, probes, chain=True):
     res, why = orbitrap_resolution(row)
     if why and chain:
         return None, why
-    res_args = (["--ms1-resolution", str(res[0]), "--ms2-resolution", str(res[1])] if res else [])
+    res_args = (["--ms1-resolution", str(res[0]), "--ms2-resolution", str(res[1])]
+                if res and resolution else [])
 
     cfg = os.path.join(wf, "params.cfg")
     r = sh([PY, os.path.join(STACK, "estimate_params.py"),
@@ -461,8 +467,25 @@ def _bundle_for(entry, row, dest_wf):
     return path
 
 
-def submit_singles(st, rows, probes, a):
-    """Search the one-run sets, which the 5-step chain cannot take.
+# PER-RUN MASS ACCURACY. Step 1b of the chain measures one mass accuracy for the whole set and
+# refuses when the probed runs disagree by more than 50% of their median (probe_window.py:
+# "one acquisition method has one tolerance, or none"). 87 of the 102 sets parked in November 2026
+# stopped there, all Orbitrap, typically 10 / 17 / 20 ppm on MS2. The refusal is right for the
+# chain -- steps 3 and 5 reuse .quant files and need a single tolerance -- but it leaves the data
+# unsearched. These sets go through ONE DIA-NN job instead, with --individual-mass-acc and
+# --individual-windows, DIA-NN's own mode for runs that do not share a calibration: each run
+# gets the tolerance and scan window DIA-NN measures on it. No value is guessed.
+#
+# A set takes this route only when its state row carries route_next == PER_RUN, which
+# requeue_parked.py sets from the step-1b evidence. It is tried once: a failure parks it again.
+PER_RUN = "per-run-massacc"
+PER_RUN_FLAGS = ("--individual-mass-acc", "--individual-windows")
+PER_RUN_TIME = "3-00:00:00"   # one job searches every run; run_search writes 12 h
+
+
+def submit_singles(st, rows, probes, a, per_run=False):
+    """Search the one-run sets, which the 5-step chain cannot take. With per_run=True: search the
+    sets marked for per-run mass accuracy (see PER_RUN above) the same single-job way.
 
     diann_parallel refuses a single file -- "Parallel search needs >= 2 raw files ... use the
     single-shot run_search.py for 1" -- because the chain exists to split runs across an array and
@@ -482,21 +505,43 @@ def submit_singles(st, rows, probes, a):
             if v.get("status") in ("complete", "submitted", "parked")
             or (v.get("status") == "skipped" and "single-run" not in (v.get("reason") or ""))}
     todo = [r for r in rows if int(r["n_runs"] or 0) == 1 and r["setkey"] not in done]
+    if per_run:
+        todo = [r for r in rows if (st.get(r["setkey"]) or {}).get("status") == "parked"
+                and (st.get(r["setkey"]) or {}).get("route_next") == PER_RUN]
+    kind = "per-run-mass-accuracy" if per_run else "one-run"
     if not todo:
-        print("no one-run sets left to submit")
+        print(f"no {kind} sets left to submit")
         return 0
-    print(f"{len(todo):,} one-run set(s) outstanding; taking {min(len(todo), a.batch_max)}")
+    print(f"{len(todo):,} {kind} set(s) outstanding; taking {min(len(todo), a.batch_max)}")
 
     runs_of = runs_by_setkey()
     n_sub = 0
     for row in todo[: a.batch_max]:
         row["_runs"] = runs_of.get(row["setkey"], set())
-        entry, why = prepare(row, probes, chain=False)
+        n_runs = int(row["n_runs"] or 0) if per_run else 1
+        entry, why = prepare(row, probes, chain=False, resolution=not per_run)
         if not entry:
-            st[row["setkey"]] = {"status": "skipped", "reason": why, "cohort": row["cohort"],
-                                 "n_runs": 1}
+            if per_run:        # leave it parked, with why this route could not take it either
+                st[row["setkey"]].pop("route_next", None)
+                st[row["setkey"]]["reason"] = "per-run route: %s; before that: %s" % (
+                    why, st[row["setkey"]].get("reason"))
+            else:
+                st[row["setkey"]] = {"status": "skipped", "reason": why, "cohort": row["cohort"],
+                                     "n_runs": 1}
             print(f"  SKIP {row['setkey'][:10]} — {why}")
             continue
+        if per_run:
+            cfg_flags = {ln.split()[0] for ln in open(entry["cfg"]) if ln.strip()}
+            pinned = sorted(cfg_flags & {"--mass-acc", "--mass-acc-ms1", "--window"})
+            if pinned:
+                # DIA-NN optimises only what is omitted; a pinned value would win silently.
+                st[row["setkey"]].pop("route_next", None)
+                st[row["setkey"]]["reason"] = ("per-run route: cfg already pins %s; before that: %s"
+                                               % (", ".join(pinned), st[row["setkey"]].get("reason")))
+                print(f"  SKIP {row['setkey'][:10]} — cfg pins {pinned}")
+                continue
+            with open(entry["cfg"], "a") as fh:
+                fh.write("".join(f + "\n" for f in PER_RUN_FLAGS if f not in cfg_flags))
         tries = attempts_of(st, row["setkey"]) + 1
         wf = os.path.dirname(entry["cfg"])
         bundle = _bundle_for(entry, row, wf)
@@ -514,11 +559,13 @@ def submit_singles(st, rows, probes, a):
         # hand-rolling a bare DIA-NN call, because run_search runs bruker_tdf.tdf_integrity() on
         # every .d first, and DIA-NN has truncated .d files in this corpus before.
         prefix = os.path.join(entry["out"], "single.sbatch")
+        flags_ok = True
         r = sh([PY, os.path.join(STACK, "run_search.py"),
                 "--tools", TOOLS_JSON, "--bundle", bundle, "--params", entry["cfg"],
                 "--fasta", entry["fasta"], "--out", entry["out"],
                 "--files", *raws, "--threads", str(THREADS_PER_FILE),
                 "--engine", "diann", "--sbatch", prefix,
+                *(["--no-parallel"] if per_run else []),
                 "--partition", PARTITION, "--account", ACCOUNT, "--qos", QOS])
         # --sbatch names a PREFIX, not a file: run_search writes <prefix>_1_lib.sh and
         # <prefix>_2_search.sh and chains them from submit.sh in the output dir. Checking for the
@@ -527,7 +574,7 @@ def submit_singles(st, rows, probes, a):
         if r.returncode != 0 or not os.path.exists(submit):
             why = "run_search --sbatch failed rc=%s %s" % (r.returncode, (r.stderr or "")[:140])
             st[row["setkey"]] = {"status": "failed", "reason": why, "cohort": row["cohort"],
-                                 "n_runs": 1, "attempts": tries}
+                                 "n_runs": n_runs, "attempts": tries}
             print(f"  FAIL {entry['name'][:44]} — {why}")
             continue
         # Raise the search job's memory before submitting. run_search hardcodes mem="64G" in
@@ -547,20 +594,47 @@ def submit_singles(st, rows, probes, a):
         for sb in sorted(glob.glob(prefix + "*_search.sh")):
             try:
                 t = open(sb).read()
+                new = t
                 if "#SBATCH --mem=" in t and SEARCH_MEM not in t:
-                    t = re.sub(r"#SBATCH --mem=\S+", f"#SBATCH --mem={SEARCH_MEM}", t, count=1)
+                    new = re.sub(r"#SBATCH --mem=\S+", f"#SBATCH --mem={SEARCH_MEM}", new, count=1)
+                if per_run:
+                    new = re.sub(r"#SBATCH --time=\S+", f"#SBATCH --time={PER_RUN_TIME}", new, count=1)
+                    missing = [f for f in PER_RUN_FLAGS if f not in new]
+                    if missing:
+                        raise OSError("generated search script lacks %s" % ", ".join(missing))
+                    # Anything that measures or pins ONE tolerance defeats the route.
+                    pins = [w for w in ("massacc.txt", "--measure mass-acc", "--mass-acc ",
+                                        "--mass-acc-ms1 ", "--window ") if w in new]
+                    if pins:
+                        raise OSError("generated search script still pins a tolerance: %s"
+                                      % ", ".join(pins))
+                if new != t:
                     with open(sb, "w") as fh:
-                        fh.write(t)
+                        fh.write(new)
             except OSError as e:
                 # Not fatal: 64G still searches a tryptic set. Losing the batch would be worse.
-                print(f"    (could not raise memory on {os.path.basename(sb)}: {e})")
+                print(f"    (could not prepare {os.path.basename(sb)}: {e})")
+                if per_run:
+                    flags_ok = False
+        if per_run and (not flags_ok or not glob.glob(prefix + "*_search.sh")):
+            # Without the flags this would be DIA-NN's first-run auto mode applied to every run:
+            # a different search from the one recorded. Never submit that.
+            st[row["setkey"]].pop("route_next", None)
+            st[row["setkey"]]["reason"] = ("per-run route: the generated script is not a per-run search (%s); "
+                                           "before that: %s" % (" ".join(PER_RUN_FLAGS),
+                                                                st[row["setkey"]].get("reason")))
+            print(f"  SKIP {entry['name'][:44]} — per-run flags did not reach the search script")
+            continue
+        if a.dry_run:
+            print(f"  DRY  {entry['name'][:46]} generated {submit}; not submitted")
+            continue
 
         sub = sh(["bash", submit])
         jids = re.findall(r"=(\d{5,})", (sub.stdout or ""))
         if sub.returncode != 0 or not jids:
             why = "submit.sh failed rc=%s %s" % (sub.returncode, (sub.stderr or "")[:140])
             st[row["setkey"]] = {"status": "failed", "reason": why, "cohort": row["cohort"],
-                                 "n_runs": 1, "attempts": tries}
+                                 "n_runs": n_runs, "attempts": tries}
             print(f"  FAIL {entry['name'][:44]} — {why}")
             continue
         # run_search's submit.sh echoes the ids and writes no jobs.txt; the parallel route writes
@@ -573,12 +647,16 @@ def submit_singles(st, rows, probes, a):
         except OSError as e:
             print(f"    (could not write jobs.txt: {e})")
         st[row["setkey"]] = {"status": "submitted", "name": entry["name"], "jobs": jids,
-                             "cohort": row["cohort"], "n_runs": 1, "route": "single-shot",
+                             "cohort": row["cohort"], "n_runs": n_runs,
+                             "route": PER_RUN if per_run else "single-shot",
                              "attempts": tries}
+        if per_run:
+            st[row["setkey"]]["diann_extra_flags"] = list(PER_RUN_FLAGS)
         n_sub += 1
         print("  %-46s libpred+search %s" % (entry["name"][:46], ",".join(jids)))
-    save_state(st)
-    print(f"submitted {n_sub} one-run search(es)")
+    if not a.dry_run:
+        save_state(st)
+    print(f"submitted {n_sub} {kind} search(es)")
     return 0
 
 
@@ -617,6 +695,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--singles", action="store_true",
                     help="submit one-run sets through run_search.py instead of the 5-step chain")
+    ap.add_argument("--per-run", action="store_true",
+                    help="submit the parked sets marked route_next=%s as one DIA-NN job each, "
+                         "with per-run mass accuracy and scan window" % PER_RUN)
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--submit", action="store_true")
@@ -629,7 +710,7 @@ def main():
     rows = worklist()
     probes = probe_index()
 
-    if a.singles:
+    if a.singles or a.per_run:
         if not a.batch_max or a.batch_max == BATCH_MAX:
             a.batch_max = SINGLES_BATCH_MAX
         inflight = cpus_in_flight()
@@ -639,7 +720,7 @@ def main():
         if searches_in_flight(st) >= a.max_in_flight:
             print(f"{searches_in_flight(st)} searches already in flight — nothing submitted")
             return 0
-        return submit_singles(st, rows, probes, a)
+        return submit_singles(st, rows, probes, a, per_run=a.per_run)
 
     # Refresh what has ENDED since the last firing -- and whether it ended well. A search that
     # died goes to `failed`, which is not in the done-set below, so the drip picks it up again.
