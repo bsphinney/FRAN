@@ -24,6 +24,22 @@ and it covers the mounted MCP apps, which the http middleware in main.py does no
     FRAN_API_QUEUE_WAIT         seconds a request may wait for a slot                        default 20
     FRAN_SLOW_REQUEST_S         log a guarded request that takes longer than this            default 5
 A limit of 0 turns that cap off.
+
+DAILY ALLOWANCE. The caps above stop a burst. They do not stop a patient client that asks politely
+all day and walks the corpus. So each client also has an allowance over a rolling 24 hours, counted
+in response bytes (the measure of how much data left) and in requests. For scale: in the month
+before this was written the WHOLE site sent a median of 3.5 MB and at most 22 MB a day, in at most
+3,500 requests. A client over its allowance gets 429 with Retry-After until enough has aged out.
+
+    tier                      bytes / 24 h                      requests / 24 h
+    no key (per address)      FRAN_API_DAILY_MB          100    FRAN_API_DAILY_REQUESTS          20000
+    approved key              FRAN_API_DAILY_MB_KEY      250    FRAN_API_DAILY_REQUESTS_KEY      20000
+    staff key                 FRAN_API_DAILY_MB_STAFF   1000    FRAN_API_DAILY_REQUESTS_STAFF    50000
+
+A key counts only if it is a real one (mcp_keys.resolve_key); a made-up X-FRAN-Key is treated as
+no key, so inventing keys does not mint fresh allowances. The counts live in this process: a
+restart or deploy clears them, and a client spread over many addresses is not one client here.
+Those two need the platform's edge, not this file.
 """
 from __future__ import annotations
 
@@ -88,6 +104,17 @@ class LoadGuard:
         self.heavy = int(_env("FRAN_API_CONCURRENCY_HEAVY", 1))
         self.heavy_total = int(_env("FRAN_API_CONCURRENCY_HEAVY_TOTAL", 2))
         self._heavy_all: _Slots | None = None
+        mb = 1024 * 1024
+        # tier -> (in flight, bytes per 24 h, requests per 24 h)
+        self.tiers = {
+            "ip": (self.per_ip, _env("FRAN_API_DAILY_MB", 100) * mb, _env("FRAN_API_DAILY_REQUESTS", 20000)),
+            "key": (self.per_key, _env("FRAN_API_DAILY_MB_KEY", 250) * mb,
+                    _env("FRAN_API_DAILY_REQUESTS_KEY", 20000)),
+            "staff": (self.per_key, _env("FRAN_API_DAILY_MB_STAFF", 1000) * mb,
+                      _env("FRAN_API_DAILY_REQUESTS_STAFF", 50000)),
+        }
+        self._spent: dict[str, dict[int, list]] = {}      # client -> hour -> [bytes, requests]
+        self._last_gc = 0
         self.wait_s = _env("FRAN_API_QUEUE_WAIT", 20)
         self.slow_s = _env("FRAN_SLOW_REQUEST_S", 5)
         self._clients: dict[str, _Slots] = {}
@@ -103,22 +130,51 @@ class LoadGuard:
         return scope.get("method") == "POST" and any(
             path == p or path.startswith(p + "/") for p in MCP_PREFIXES)
 
-    def _client(self, scope) -> tuple[str, int]:
+    def _client(self, scope) -> tuple[str, str]:
+        """(client id, tier). Tier is "staff" or "key" only for a key that resolves."""
         headers = {}
         for k, v in scope.get("headers") or []:
             headers.setdefault(k.decode("latin-1").lower(), []).append(v.decode("latin-1"))
         key = (headers.get("x-fran-key") or [""])[0].strip()
         if key:
-            return "key:" + hashlib.sha256(key.encode()).hexdigest()[:12], self.per_key
+            try:
+                from . import mcp_keys
+                who = mcp_keys.resolve_key(key)
+            except Exception:                                            # noqa: BLE001
+                who = None
+            if who:
+                tier = "staff" if who[1] == "staff" else "key"
+                return f"{tier}:" + hashlib.sha256(who[0].encode()).hexdigest()[:12], tier
         hops = [h.strip() for h in ",".join(headers.get("x-forwarded-for", [])).split(",") if h.strip()]
         ip = ratelimit._strip_port(hops[-1]) if hops else ((scope.get("client") or ("?",))[0])
-        return f"ip:{ip}", self.per_ip
+        return f"ip:{ip}", "ip"
+
+    # -- daily allowance ------------------------------------------------------------------------
+    def _used(self, who: str, hour: int) -> tuple[float, float]:
+        mine = self._spent.get(who) or {}
+        for h in [h for h in mine if h <= hour - 24]:
+            del mine[h]
+        return sum(v[0] for v in mine.values()), sum(v[1] for v in mine.values())
+
+    def _retry_after(self, who: str, hour: int, now: float) -> int:
+        oldest = min(self._spent.get(who) or {hour: 0})
+        return max(60, int((oldest + 24 + 1) * 3600 - now))
+
+    def _spend(self, who: str, hour: int, nbytes: int, nreq: int) -> None:
+        cell = self._spent.setdefault(who, {}).setdefault(hour, [0, 0])
+        cell[0] += nbytes
+        cell[1] += nreq
+        if hour != self._last_gc:                         # once an hour, drop clients gone 24 h
+            self._last_gc = hour
+            for k in [k for k, v in self._spent.items() if max(v) <= hour - 24]:
+                del self._spent[k]
 
     @staticmethod
-    async def _refuse(send, status: int, detail: str) -> None:
+    async def _refuse(send, status: int, detail: str, retry_after: int = 5) -> None:
         body = json.dumps({"detail": detail}).encode()
         await send({"type": "http.response.start", "status": status,
-                    "headers": [(b"content-type", b"application/json"), (b"retry-after", b"5"),
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"retry-after", str(retry_after).encode()),
                                 (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
 
@@ -134,7 +190,20 @@ class LoadGuard:
         if scope["type"] != "http" or not self.guarded(scope):
             await self.app(scope, receive, send)
             return
-        who, limit = self._client(scope)
+        who, tier = self._client(scope)
+        limit, day_bytes, day_reqs = self.tiers[tier]
+        now = time.time()
+        hour = int(now // 3600)
+        used_bytes, used_reqs = self._used(who, hour)
+        if (day_bytes > 0 and used_bytes >= day_bytes) or (day_reqs > 0 and used_reqs >= day_reqs):
+            print(f"daily-allowance-refused client={tier}:{hashlib.sha256(who.encode()).hexdigest()[:8]} "
+                  f"bytes={int(used_bytes)} requests={int(used_reqs)} path={scope.get('path')}", flush=True)
+            await self._refuse(send, 429, (
+                "This client has used its FRAN allowance for the last 24 hours. The site is for "
+                "looking things up, not for copying the corpus; for bulk data ask the UC Davis "
+                "Proteomics Core."), self._retry_after(who, hour, now))
+            return
+        self._spend(who, hour, 0, 1)
         busy_client = ("Too many requests in progress from this client. Send them one at a time; "
                        "for bulk work ask the UC Davis Proteomics Core about direct access.")
         busy_site = "FRAN is busy. Try again in a few seconds."
@@ -158,7 +227,7 @@ class LoadGuard:
 
         t0 = time.monotonic()
         held: list[_Slots] = []
-        status, waited, ran = [0], 0.0, False
+        status, sent, waited, ran = [0], [0], 0.0, False
         try:
             for _name, slots, code, detail in gates:
                 if not await slots.take(self.wait_s):
@@ -171,6 +240,8 @@ class LoadGuard:
             async def _send(message):
                 if message["type"] == "http.response.start":
                     status[0] = message["status"]
+                elif message["type"] == "http.response.body":
+                    sent[0] += len(message.get("body") or b"")
                 await send(message)
 
             await self.app(scope, receive, _send)
@@ -180,6 +251,8 @@ class LoadGuard:
             for name, slots, _c, _d in gates:
                 if name and slots.idle and self._clients.get(name) is slots:
                     del self._clients[name]
+            if sent[0]:
+                self._spend(who, int(time.time() // 3600), sent[0], 0)
             took = time.monotonic() - t0
             if ran and self.slow_s > 0 and took > self.slow_s:
                 # Path only: a query string can carry what someone searched for.
