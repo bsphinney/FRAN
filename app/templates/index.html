@@ -29,6 +29,10 @@
   <style>
     :root { color-scheme: dark; }
     html { scroll-behavior: smooth; }
+    /* A grid item is by default at least as wide as its content, so one wide table inside a card
+       pushed the whole page sideways on a phone (the engine run page was 62px too wide). With a
+       zero minimum the card keeps the screen's width and the table scrolls inside it. */
+    #view .grid > * { min-width: 0; }
     body { background:
       radial-gradient(1200px 600px at 80% -10%, rgba(255,191,0,.09), transparent 60%),
       radial-gradient(900px 500px at -10% 10%, rgba(0,181,226,.08), transparent 55%),
@@ -132,6 +136,7 @@
         <button onclick="go('proteins');closeMobileMenu()" class="px-3 py-2 rounded-lg glass text-slate-200 text-left">Proteins</button>
         <button onclick="go('peptides');closeMobileMenu()" class="px-3 py-2 rounded-lg glass text-slate-200 text-left">Peptides</button>
         <button onclick="go('allspecies');closeMobileMenu()" class="px-3 py-2 rounded-lg glass text-slate-200 text-left">Species</button>
+        <button onclick="go('engines');closeMobileMenu()" class="px-3 py-2 rounded-lg glass text-slate-200 text-left">Engines</button>
         <button onclick="go('mydata');closeMobileMenu()" id="nav_mydata_m" class="hidden px-3 py-2 rounded-lg glass text-emerald-300 font-semibold text-left">📁 My Submissions</button>
         <button onclick="go('submissions');closeMobileMenu()" id="nav_subs_m" class="hidden px-3 py-2 rounded-lg glass text-accent-400 font-semibold text-left">📋 Submissions</button>
         <button onclick="go('collaborators');closeMobileMenu()" id="nav_collab_m" class="hidden px-3 py-2 rounded-lg glass text-accent-400 font-semibold text-left">🔒 Service Dir</button>
