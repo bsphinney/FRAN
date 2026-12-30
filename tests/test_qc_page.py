@@ -54,7 +54,8 @@ def test_overview_empty_state_when_tables_missing(monkeypatch):
     monkeypatch.setattr(db, "query", boom)
     ov = qc.qc_overview()
     assert ov["latest"] is None and ov["history"] == [] and ov["events"] == []
-    assert "no scans yet" in ov["note"]
+    # a read failure must say so, not pass as an empty history
+    assert "could not be read" in ov["note"] and ov["error"] is True
 
 
 def test_growth_math():

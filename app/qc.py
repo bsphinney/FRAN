@@ -116,7 +116,10 @@ def qc_overview() -> dict:
             "FROM delimp_qc_scan ORDER BY scanned_at DESC LIMIT 1",
             tables=["delimp_qc_scan"], fetch="one")
     except Exception as e:  # noqa: BLE001  table missing / DB down -> empty state, never a 500
-        empty["note"] = f"no scans yet ({type(e).__name__})"
+        # A failed read is not "no scans yet": say which, so the page does not report an outage
+        # as an empty history.
+        empty["note"] = f"scan history could not be read ({type(e).__name__})"
+        empty["error"] = True
         return empty
     try:
         rows = db.query(

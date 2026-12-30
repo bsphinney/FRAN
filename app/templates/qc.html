@@ -144,7 +144,7 @@ function renderHealth(h, growth) {
     w && w.db_pct > 50 ? 'card-red' : w && w.db_pct > 30 ? 'card-warn' : ''));
   const c = h.connections;
   const total = c && c.by_state ? c.by_state.reduce((a,r)=>a+Number(r.n),0) : null;
-  cards.push(card('Connections', total === null ? '—' : fmtInt(total), c ? (c.by_state||[]).map(r=>r.state+' '+r.n).join(', ')+' | idle in txn '+fmtInt(c.idle_in_txn) : (u.connection_states||'unavailable'),
+  cards.push(card('Connections', total === null ? '—' : fmtInt(total), c ? (c.by_state||[]).map(r=>r.state+' '+r.n).join(', ')+' | idle in txn '+fmtInt(c.idle_in_txn)+' (only sessions this site\'s database role can see)' : (u.connection_states||'unavailable'),
     c && num(c.idle_in_txn) > 0 ? 'card-warn' : ''));
   cards.push(card('Longest active query', c ? fmtDur(c.longest_active_s) : '—', c ? 'oldest transaction '+fmtDur(c.oldest_xact_s) : (u.connection_ages||'unavailable'),
     c && num(c.longest_active_s) > 3600 ? 'card-warn' : ''));
@@ -227,6 +227,7 @@ function renderEvents() {
 function render(d) {
   const ov = d.overview || {}, latest = ov.latest;
   $('emptybox').classList.toggle('hidden', !!latest);
+  if (!latest && ov.error) $('emptybox').textContent = 'The scan history could not be read (' + (ov.note||'database error') + '). This is a read failure, not an empty history. Live database health is shown below.';
   const o = $('overall');
   if (latest) {
     const sev = latest.n_red > 0 ? 'RED' : latest.n_amber > 0 ? 'AMBER' : 'ok';

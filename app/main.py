@@ -1150,7 +1150,8 @@ def api_species(name: str):
 @app.get("/api/engines/runs")
 def api_engine_runs(limit: int = Query(200, ge=1, le=500)):
     """Acquisitions searched by 2+ engines — the list the comparison page opens on."""
-    return ok({"rows": _safe(lambda: queries.multi_engine_runs(limit), [])})
+    return ok({"rows": _safe(lambda: queries.multi_engine_runs(limit), []),
+               "totals": _safe(queries.multi_engine_totals, {})})
 
 
 @app.get("/api/engines/species")
