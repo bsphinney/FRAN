@@ -3351,6 +3351,7 @@ async function renderEngineRun(rb){
     const sel = window.__ePair||{};
     const qs = (sel.a&&sel.b)?`?a=${encodeURIComponent(sel.a)}&b=${encodeURIComponent(sel.b)}`:'';
     const d = await api(`/api/engines/run/${encodeURIComponent(rb)}${qs}`);
+    if(d.error || !d.engine_a){ view.innerHTML = empty(d.error || 'No comparison is available for this run.'); return; }
     const A=d.engine_a, B=d.engine_b, la=A.engine, lb=B.engine;
     const allEng = await api(`/api/engines/run/${encodeURIComponent(rb)}/all`).catch(()=>null);
     const all = await api(`/api/engines/runs?limit=300`).catch(()=>({rows:[]}));

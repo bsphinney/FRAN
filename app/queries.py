@@ -4435,8 +4435,34 @@ def _engine_protein_rows(search_id: str, raw_basename: str, limit: int = 100000)
         tables=["delimp_proteins", "raw_files"], timeout_ms=60000) or []
 
 
+_PREC_COLS = ("stripped_seq", "charge", "precursor_mz", "rt", "im", "q_value", "intensity",
+              "protein_group", "modified_seq_proforma", "global_q_value", "pg_q_value")
+
+
+class _PrecRow:
+    """One precursor row, read like a dict (r["rt"], r.get("rt")) but stored in slots.
+
+    A run searched by three engines is about 500,000 of these. As RealDictRows that was 1.4 GB for
+    one page load on a 1.75 GB server, and one visit to a deep run restarted the site
+    (2026-12-30). Slots, shared protein-group strings and a shared sequence string for unmodified
+    peptides bring the same rows to a fraction of that."""
+    __slots__ = _PREC_COLS
+
+    def __init__(self, t, pg_pool):
+        (self.stripped_seq, self.charge, self.precursor_mz, self.rt, self.im, self.q_value,
+         self.intensity, pg, mod, self.global_q_value, self.pg_q_value) = t
+        self.protein_group = pg_pool.setdefault(pg, pg)
+        self.modified_seq_proforma = self.stripped_seq if mod == self.stripped_seq else mod
+
+    def __getitem__(self, k):
+        return getattr(self, k)
+
+    def get(self, k, default=None):
+        return getattr(self, k, default)
+
+
 def _engine_precursor_rows(search_id: str, raw_basename: str, limit: int = 400000):
-    return query(
+    tuples = query(
         """SELECT p.stripped_seq, p.charge, p.precursor_mz, p.rt, p.im, p.q_value,
                   p.intensity, p.protein_group, p.modified_seq_proforma,
                   p.global_q_value, p.pg_q_value
@@ -4445,7 +4471,13 @@ def _engine_precursor_rows(search_id: str, raw_basename: str, limit: int = 40000
             WHERE p.search_id = %s::uuid AND rf.raw_basename = %s
             LIMIT %s""",
         (search_id, raw_basename, limit),
-        tables=["delimp_precursors", "raw_files"], timeout_ms=60000) or []
+        tables=["delimp_precursors", "raw_files"], timeout_ms=60000, fetch="tuples") or []
+    pool: dict = {}
+    out = []
+    tuples.reverse()                    # then pop from the end: original row order is kept
+    while tuples:                       # pop as we go, so tuples and rows never both exist in full
+        out.append(_PrecRow(tuples.pop(), pool))
+    return out
 
 
 def _apply_comparison_cut(prec_rows, prot_rows):
@@ -4475,11 +4507,64 @@ def _apply_comparison_cut(prec_rows, prot_rows):
                              "n_protein_rows_excluded": len(prot_rows) - len(prot_kept)}
 
 
+# The comparison page makes several requests for one run (the pair, all engines, then each page of
+# a drill-down list) and every one needs the same rows. Keeping the current run's rows for a few
+# minutes turns five full reads into one. Only ONE run is kept, so the cost is bounded.
+import threading as _threading
+import time as _time
+_RUN_ROWS: dict = {}
+_RUN_ROWS_LOCK = _threading.Lock()
+_RUN_ROWS_TTL = 600.0
+# One comparison at a time. Each holds every engine's rows for a run in memory; two deep runs
+# side by side is what the server cannot afford. Requests for the same result wait, then read it
+# from the cache instead of computing it again.
+_CMP_LOCK = _threading.Lock()
+_CMP_WAIT_S = 90.0
+
+
+def _evict_run_rows(stamp: float) -> None:
+    """Free the kept rows when their time is up, even if no later request arrives."""
+    with _RUN_ROWS_LOCK:
+        if _RUN_ROWS.get("t") == stamp:
+            _RUN_ROWS.clear()
+
+
+def _cmp_cached(key: str, producer):
+    hit = SLOW_CACHE.cached(key)
+    if hit is not None:
+        return hit
+    # Bounded wait: a cold deep run can hold the lock for minutes, and every waiter is a parked
+    # server thread. Past the bound the caller is told to retry; nothing is cached.
+    if not _CMP_LOCK.acquire(timeout=_CMP_WAIT_S):
+        return {"error": "The server is busy computing another engine comparison. "
+                         "Try again in a minute.", "busy": True}
+    try:
+        return SLOW_CACHE.get_or_set(key, producer)
+    finally:
+        _CMP_LOCK.release()
+
+
 def _engine_run_rows(search_id: str, raw_basename: str):
     """One search's rows for ONE acquisition after the comparison cut: (precursors, proteins,
     counts). Every comparison endpoint goes through here so they cannot disagree on membership."""
-    return _apply_comparison_cut(_engine_precursor_rows(search_id, raw_basename),
-                                 _engine_protein_rows(search_id, raw_basename))
+    key = (str(search_id), raw_basename)
+    now = _time.time()
+    with _RUN_ROWS_LOCK:
+        if _RUN_ROWS.get("run") != raw_basename or now - _RUN_ROWS.get("t", 0) > _RUN_ROWS_TTL:
+            _RUN_ROWS.clear()           # rows of ONE run at a time: memory stays bounded
+            _RUN_ROWS.update(run=raw_basename, t=now, data={})
+            tm = _threading.Timer(_RUN_ROWS_TTL, _evict_run_rows, args=(now,))
+            tm.daemon = True
+            tm.start()
+        hit = _RUN_ROWS["data"].get(key)
+    if hit is not None:
+        return hit
+    val = _apply_comparison_cut(_engine_precursor_rows(search_id, raw_basename),
+                                _engine_protein_rows(search_id, raw_basename))
+    with _RUN_ROWS_LOCK:
+        if _RUN_ROWS.get("run") == raw_basename:
+            _RUN_ROWS["data"][key] = val
+    return val
 
 
 def _engine_precursors(search_id: str, raw_basename: str):
@@ -4735,7 +4820,7 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
             "consensus_quality": consensus,
         }
 
-    return SLOW_CACHE.get_or_set(f"engine_comparison_all:{raw_basename}", _p)
+    return _cmp_cached(f"engine_comparison_all:{raw_basename}", _p)
 
 
 def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "") -> dict[str, Any]:
@@ -4861,7 +4946,7 @@ def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "")
                         "shared_b": _profile(both, db_), "only_b": _profile(kb - ka, db_)},
             "protein": prot,
         }
-    return SLOW_CACHE.get_or_set(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p)
+    return _cmp_cached(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p)
 
 
 def engine_run_xic(raw_basename: str, per_class: int = 8) -> dict[str, Any]:
@@ -5006,7 +5091,7 @@ def engine_combo_peptides(raw_basename: str, engines: str = "", limit: int = 50,
         return {"rows": hit[off:off + lim], "total": len(hit), "offset": off, "limit": lim,
                 "engines": sorted(want), "n_engines_on_run": len(names)}
 
-    return SLOW_CACHE.get_or_set(
+    return _cmp_cached(
         f"engine_combo:{raw_basename}:{engines}:{limit}:{offset}", _p)
 
 
@@ -5094,7 +5179,7 @@ def engine_disagreement_peptides(raw_basename: str, engine_a: str = "", engine_b
         return {"rows": rows[off:off + min(int(limit), MAX_PAGE)], "total": total,
                 "offset": off, "limit": min(int(limit), MAX_PAGE),
                 "engine_a": a_name, "engine_b": b_name, "mode": mode}
-    return SLOW_CACHE.get_or_set(
+    return _cmp_cached(
         f"engine_disagree:{raw_basename}:{engine_a}:{engine_b}:{mode}:{limit}:{offset}", _p)
 
 
