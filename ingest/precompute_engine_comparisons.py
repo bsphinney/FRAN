@@ -1,0 +1,184 @@
+"""precompute_engine_comparisons.py — compute engine comparisons ahead, so the page opens at once.
+
+The comparison page (#/enginerun/<run>) reads every engine's precursor rows for one acquisition:
+40 s on a quiet database, minutes during an ingest. This job does that reading offline for the
+runs the page lists and stores the finished results (a few kB each) in delimp_engine_comparison.
+The app reads a stored result only while it matches the run's current searches and the app's
+_CMP_RESULT_VERSION, so a stale row is never shown: it is just ignored until this job runs again.
+
+It uses the app's own functions (app/queries.py), so the stored numbers cannot differ from what
+the page would compute. Run it from a checkout of the repository, not from a loose copy of ingest/.
+
+    python ingest/precompute_engine_comparisons.py --ddl              # print the table definition
+    python ingest/precompute_engine_comparisons.py                    # show what would be computed
+    python ingest/precompute_engine_comparisons.py --apply            # create the table if missing, fill it
+    python ingest/precompute_engine_comparisons.py --apply --run NAME # one run
+    options: --limit N (runs taken from the page's list, default 300), --max-runs N, --force
+
+Reads go through the app's read-only pool. Writes use one separate connection and touch only
+delimp_engine_comparison.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import decimal
+import json
+import math
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+DDL = """CREATE TABLE IF NOT EXISTS delimp_engine_comparison (
+    raw_basename    text        NOT NULL,
+    kind            text        NOT NULL,              -- 'all' or 'pair'
+    engine_a        text        NOT NULL DEFAULT '',
+    engine_b        text        NOT NULL DEFAULT '',
+    state_hash      text        NOT NULL,              -- the run's searches when this was computed
+    result_version  integer     NOT NULL,              -- app/queries.py _CMP_RESULT_VERSION
+    result          jsonb       NOT NULL,
+    computed_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (raw_basename, kind, engine_a, engine_b)
+);
+COMMENT ON TABLE delimp_engine_comparison IS
+  'Engine-comparison results computed ahead by ingest/precompute_engine_comparisons.py. Derived; safe to truncate. The app ignores rows whose state_hash or result_version is not current.';"""
+
+UPSERT = """INSERT INTO delimp_engine_comparison
+              (raw_basename, kind, engine_a, engine_b, state_hash, result_version, result, computed_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, now())
+            ON CONFLICT (raw_basename, kind, engine_a, engine_b) DO UPDATE
+               SET state_hash = EXCLUDED.state_hash, result_version = EXCLUDED.result_version,
+                   result = EXCLUDED.result, computed_at = now()"""
+
+
+def plain(v):
+    """A result as plain JSON values. jsonb refuses NaN and Infinity, so they become null, which is
+    also what a browser needs."""
+    if isinstance(v, dict):
+        return {str(k): plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return [plain(x) for x in v]
+    if isinstance(v, bool) or v is None or isinstance(v, (int, str)):
+        return v
+    if isinstance(v, decimal.Decimal):
+        v = int(v) if v == v.to_integral_value() else float(v)
+        return v
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (datetime.datetime, datetime.date)):
+        return v.isoformat()
+    if hasattr(v, "item"):                      # numpy scalar
+        return plain(v.item())
+    return str(v)
+
+
+def results_for_run(q, real: str, searches):
+    """[(kind, a, b, result)] for one run: the all-engines view and every ordered pair. The rows
+    are read once; app.queries keeps one run's rows while its results are computed."""
+    out = []
+    res = q.engine_comparison_all(real)
+    if isinstance(res, dict) and res and not res.get("error"):
+        out.append(("all", "", "", res))
+    names = sorted({s["search_engine"] for s in searches})
+    for a in names:
+        for b in names:
+            if a == b:
+                continue
+            res = q.engine_comparison(real, a, b)
+            if isinstance(res, dict) and res and not res.get("error"):
+                out.append(("pair", a, b, res))
+    return out
+
+
+def _write_conn():
+    import psycopg2
+    from refresh_leaderboards import _token
+    con = psycopg2.connect(
+        host="pgfarm.library.ucdavis.edu", port=5432,
+        dbname="uc-davis-genome-center-proteomics-core/delimp",
+        user=os.environ.get("DELIMP_PG_USER", "genome-proteomics-service-account"),
+        password=_token(), sslmode="require", connect_timeout=30,
+        keepalives=1, keepalives_idle=20, keepalives_interval=10, keepalives_count=6,
+        options="-c statement_timeout=60000")
+    con.autocommit = True
+    return con
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--ddl", action="store_true", help="print the table definition and stop")
+    ap.add_argument("--apply", action="store_true", help="write results (default: only report)")
+    ap.add_argument("--run", action="append", help="a run name; repeatable. Default: the page's list")
+    ap.add_argument("--limit", type=int, default=300, help="how many runs of the page's list")
+    ap.add_argument("--max-runs", type=int, default=0, help="stop after computing this many runs")
+    ap.add_argument("--force", action="store_true", help="compute even when the stored result is current")
+    a = ap.parse_args(argv)
+    if a.ddl:
+        print(DDL)
+        return 0
+
+    from app import queries as q
+    from app.db import SLOW_CACHE
+
+    runs = a.run or [r["raw_basename"] for r in q.multi_engine_runs(a.limit)]
+    print(f"{len(runs)} run(s) to check; result_version {q._CMP_RESULT_VERSION}", flush=True)
+
+    con = cur = None
+    if a.apply:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        con = _write_conn()
+        cur = con.cursor()
+        cur.execute(DDL)
+
+    n_cur = n_done = n_fail = n_rows = 0
+    for i, run in enumerate(runs, 1):
+        rs = q._cmp_run_state(run)
+        if not rs:
+            continue
+        real, searches, state = rs
+        h = q._cmp_state_hash(state)
+        if cur is not None and not a.force:
+            cur.execute("""SELECT 1 FROM delimp_engine_comparison WHERE raw_basename = %s
+                            AND kind = 'all' AND state_hash = %s AND result_version = %s""",
+                        (real, h, q._CMP_RESULT_VERSION))
+            if cur.fetchone():
+                n_cur += 1
+                continue
+        if a.max_runs and n_done >= a.max_runs:
+            break
+        if not a.apply:
+            n_done += 1
+            continue
+        t = time.time()
+        try:
+            SLOW_CACHE.clear()                   # nothing from an earlier state of this run
+            res = results_for_run(q, real, searches)
+            # The searches must not have changed while we were reading: a result of mixed states
+            # would be stored under the old state and never shown, but say so.
+            rs2 = q._cmp_run_state(run)
+            if not rs2 or q._cmp_state_hash(rs2[2]) != h:
+                print(f"[{i}/{len(runs)}] searches changed during the read; skipped", flush=True)
+                n_fail += 1
+                continue
+            for kind, ea, eb, r in res:
+                cur.execute(UPSERT, (real, kind, ea, eb, h, q._CMP_RESULT_VERSION,
+                                     json.dumps(plain(r), allow_nan=False)))
+                n_rows += 1
+            n_done += 1
+            print(f"[{i}/{len(runs)}] {len(searches)} searches, {len(res)} results, "
+                  f"{time.time() - t:.0f}s", flush=True)
+        except Exception as e:                   # one bad run must not stop the rest
+            n_fail += 1
+            print(f"[{i}/{len(runs)}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True)
+    verb = "computed" if a.apply else "would compute"
+    print(f"done: {verb} {n_done} run(s), {n_cur} already current, {n_fail} failed, "
+          f"{n_rows} result row(s) written", flush=True)
+    if con is not None:
+        con.close()
+    return 1 if n_fail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
