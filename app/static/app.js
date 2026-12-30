@@ -3346,7 +3346,7 @@ function eFilterRuns(){
 }
 
 async function renderEngineRun(rb){
-  view.innerHTML=`<div class="skeleton h-96 rounded-xl"></div>`;
+  view.innerHTML=`<div class="text-sm text-slate-400 mb-3">Comparing every engine's results for this run. The first visit to a run can take a minute or two; after that it opens at once.</div><div class="skeleton h-96 rounded-xl"></div>`;
   try{
     const sel = window.__ePair||{};
     const qs = (sel.a&&sel.b)?`?a=${encodeURIComponent(sel.a)}&b=${encodeURIComponent(sel.b)}`:'';
