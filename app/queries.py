@@ -4529,17 +4529,108 @@ def _evict_run_rows(stamp: float) -> None:
             _RUN_ROWS.clear()
 
 
-def _cmp_cached(key: str, producer):
+# SAVED RESULTS. A finished comparison is small (counts and short lists) but costs a read of every
+# engine's rows for the run: about 40 s when the database is quiet, minutes when an ingest is
+# running. It only changes when a search covering the run is loaded or reloaded, or when this
+# file changes. So it is saved to disk under a name made from exactly those things, and the next
+# visitor gets it at once, also after a restart. Off unless a folder is configured or the
+# persisted /home/data share exists (Azure), so tests and local runs write nothing.
+import hashlib as _hashlib
+import json as _json
+_CMP_STORE_MAX_FILES = 4000
+
+
+def _cmp_store_dir():
+    d = os.environ.get("FRAN_CMP_STORE_DIR")
+    if d is None and os.path.isdir("/home/data"):
+        d = "/home/data/engine_cmp_store"
+    return d or None
+
+
+@lru_cache(maxsize=1)
+def _cmp_code_stamp() -> str:
+    try:
+        with open(__file__, "rb") as fh:
+            return _hashlib.sha1(fh.read()).hexdigest()[:12]
+    except OSError:
+        return "nocode"
+
+
+def _cmp_store_path(key: str, run: str):
+    """File for this result, or None when saving is off or the run's searches cannot be read."""
+    d = _cmp_store_dir()
+    if not d or not run:
+        return None
+    try:
+        searches = engine_run_searches(resolve_run_key(run))
+    except Exception:
+        return None
+    if len(searches) < 2:
+        return None
+    state = sorted((str(s["search_id"]), str(s.get("ingested_at")), str(s.get("n_in_this_run")))
+                   for s in searches)
+    stamp = _hashlib.sha1(_json.dumps([key, state, _cmp_code_stamp()]).encode()).hexdigest()
+    return os.path.join(d, stamp + ".json")
+
+
+def _cmp_store_read(path):
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            val = _json.load(fh)
+        return val if isinstance(val, dict) and val else None
+    except (OSError, ValueError):
+        return None
+
+
+def _cmp_store_write(path, value) -> None:
+    """Best effort: a full disk or an unwritable folder must never fail the request."""
+    if not path or not isinstance(value, dict) or not value:
+        return
+    if value.get("error") or value.get("busy") or value.get("_partial"):
+        return
+    try:
+        from fastapi.encoders import jsonable_encoder
+        d = os.path.dirname(path)
+        os.makedirs(d, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.{_threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            _json.dump(jsonable_encoder(value), fh)
+        os.replace(tmp, path)
+        names = [n for n in os.listdir(d) if n.endswith(".json")]
+        if len(names) > _CMP_STORE_MAX_FILES:          # oldest out; results for reloaded
+            full = sorted((os.path.join(d, n) for n in names), key=os.path.getmtime)  # searches end here
+            for old in full[:len(full) - _CMP_STORE_MAX_FILES]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
+def _cmp_cached(key: str, producer, run: str = ""):
     hit = SLOW_CACHE.cached(key)
     if hit is not None:
         return hit
+    path = _cmp_store_path(key, run)
+    saved = _cmp_store_read(path)
+    if saved is not None:
+        SLOW_CACHE.put(key, saved)
+        return saved
     # Bounded wait: a cold deep run can hold the lock for minutes, and every waiter is a parked
     # server thread. Past the bound the caller is told to retry; nothing is cached.
     if not _CMP_LOCK.acquire(timeout=_CMP_WAIT_S):
         return {"error": "The server is busy computing another engine comparison. "
                          "Try again in a minute.", "busy": True}
     try:
-        return SLOW_CACHE.get_or_set(key, producer)
+        again = SLOW_CACHE.cached(key)
+        if again is not None:
+            return again
+        val = SLOW_CACHE.get_or_set(key, producer)
+        _cmp_store_write(path, val)
+        return val
     finally:
         _CMP_LOCK.release()
 
@@ -4820,7 +4911,7 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
             "consensus_quality": consensus,
         }
 
-    return _cmp_cached(f"engine_comparison_all:{raw_basename}", _p)
+    return _cmp_cached(f"engine_comparison_all:{raw_basename}", _p, raw_basename)
 
 
 def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "") -> dict[str, Any]:
@@ -4946,7 +5037,7 @@ def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "")
                         "shared_b": _profile(both, db_), "only_b": _profile(kb - ka, db_)},
             "protein": prot,
         }
-    return _cmp_cached(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p)
+    return _cmp_cached(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p, raw_basename)
 
 
 def engine_run_xic(raw_basename: str, per_class: int = 8) -> dict[str, Any]:
@@ -5092,7 +5183,7 @@ def engine_combo_peptides(raw_basename: str, engines: str = "", limit: int = 50,
                 "engines": sorted(want), "n_engines_on_run": len(names)}
 
     return _cmp_cached(
-        f"engine_combo:{raw_basename}:{engines}:{limit}:{offset}", _p)
+        f"engine_combo:{raw_basename}:{engines}:{limit}:{offset}", _p, raw_basename)
 
 
 def engine_disagreement_peptides(raw_basename: str, engine_a: str = "", engine_b: str = "",
@@ -5180,7 +5271,7 @@ def engine_disagreement_peptides(raw_basename: str, engine_a: str = "", engine_b
                 "offset": off, "limit": min(int(limit), MAX_PAGE),
                 "engine_a": a_name, "engine_b": b_name, "mode": mode}
     return _cmp_cached(
-        f"engine_disagree:{raw_basename}:{engine_a}:{engine_b}:{mode}:{limit}:{offset}", _p)
+        f"engine_disagree:{raw_basename}:{engine_a}:{engine_b}:{mode}:{limit}:{offset}", _p, raw_basename)
 
 
 def engine_species_summary(limit: int = 60) -> list[dict[str, Any]]:
