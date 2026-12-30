@@ -29,6 +29,10 @@
   <style>
     :root { color-scheme: dark; }
     html { scroll-behavior: smooth; }
+    /* A grid item is by default at least as wide as its content, so one wide table inside a card
+       pushed the whole page sideways on a phone (the engine run page was 62px too wide). With a
+       zero minimum the card keeps the screen's width and the table scrolls inside it. */
+    #view .grid > * { min-width: 0; }
     body { background:
       radial-gradient(1200px 600px at 80% -10%, rgba(255,191,0,.09), transparent 60%),
       radial-gradient(900px 500px at -10% 10%, rgba(0,181,226,.08), transparent 55%),
