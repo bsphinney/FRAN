@@ -129,3 +129,66 @@ def test_one_all_view_and_every_ordered_pair_per_run():
 def test_the_table_definition_and_the_app_agree_on_columns():
     for col in ("raw_basename", "kind", "engine_a", "engine_b", "state_hash", "result_version", "result"):
         assert col in pre.DDL and col in pre.UPSERT
+
+
+def test_a_timeout_does_not_switch_the_lookup_off(env, monkeypatch):
+    def slow(sql, params=None, **kw):
+        env["asked"].append((params, kw.get("tables")))
+        raise TimeoutError("canceling statement due to statement timeout")
+    monkeypatch.setattr(q, "query", slow)
+    q._cmp_cached("k8", lambda: {"n": 1}, "run-abc", ("all", "", ""))
+    SLOW_CACHE.clear()
+    q._cmp_cached("k8", lambda: {"n": 1}, "run-abc", ("all", "", ""))
+    assert len(env["asked"]) == 2
+
+
+class _Cur:
+    def __init__(self, log, current):
+        self.log, self.current, self.last = log, current, None
+    def execute(self, sql, params=None):
+        self.last = sql
+        self.log.append((" ".join(sql.split())[:40], params))
+    def fetchone(self):
+        return (1,) if self.current else None
+
+
+class _Con:
+    def __init__(self, log, current):
+        self.log, self.c = log, _Cur(log, current)
+    def cursor(self):
+        return self.c
+    def commit(self):
+        self.log.append(("COMMIT", None))
+    def rollback(self):
+        self.log.append(("ROLLBACK", None))
+    def close(self):
+        pass
+
+
+def _job(monkeypatch, env, current, argv):
+    log = []
+    monkeypatch.setattr(pre, "_write_conn", lambda: _Con(log, current))
+    monkeypatch.setattr(q, "engine_comparison_all", lambda rb: q._cmp_cached("a:" + rb, lambda: {"n": 1}, rb, ("all", "", "")))
+    monkeypatch.setattr(q, "engine_comparison", lambda rb, a, b: q._cmp_cached(f"p:{rb}:{a}:{b}", lambda: {"a": a}, rb, ("pair", a, b)))
+    env["row"] = {"result": {"n": "STORED"}}
+    rc = pre.main(argv)
+    return rc, log
+
+
+def test_the_job_computes_and_never_reads_back_a_stored_result(env, monkeypatch):
+    rc, log = _job(monkeypatch, env, current=True, argv=["--apply", "--run", "REAL", "--force"])
+    assert rc == 0 and env["asked"] == []                    # the stored-result lookup was never used
+    writes = [p for s, p in log if s.startswith("INSERT")]
+    assert len(writes) == 7 and all("STORED" not in w[6] for w in writes)
+
+
+def test_a_run_is_written_in_one_transaction(env, monkeypatch):
+    rc, log = _job(monkeypatch, env, current=False, argv=["--apply", "--run", "REAL"])
+    steps = [s for s, _ in log]
+    i = next(k for k, s in enumerate(steps) if s.startswith("DELETE"))
+    assert all(s.startswith("INSERT") for s in steps[i + 1:i + 8]) and steps[i + 8] == "COMMIT"
+
+
+def test_a_current_run_is_skipped_without_force(env, monkeypatch):
+    rc, log = _job(monkeypatch, env, current=True, argv=["--apply", "--run", "REAL"])
+    assert not any(s.startswith("INSERT") for s, _ in log)

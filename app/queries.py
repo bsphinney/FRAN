@@ -4625,8 +4625,11 @@ def _cmp_pre_read(rs, pre, run: str):
                   AND state_hash = %s AND result_version = %s""",
             (real, kind, a, b, _cmp_state_hash(state), _CMP_RESULT_VERSION),
             tables=["delimp_engine_comparison"], fetch="one", timeout_ms=5000)
-    except Exception:
-        _CMP_PRE_OFF_UNTIL[0] = _time.time() + 600.0     # no table yet, or trouble: ask again later
+    except Exception as e:
+        # No table yet: stop asking for ten minutes. A timeout or a busy pool is no reason to
+        # switch this off for every run; that is exactly when a stored result is worth most.
+        if "does not exist" in str(e) or type(e).__name__ == "UndefinedTable":
+            _CMP_PRE_OFF_UNTIL[0] = _time.time() + 600.0
         return None
     val = row.get("result") if row else None
     if isinstance(val, str):

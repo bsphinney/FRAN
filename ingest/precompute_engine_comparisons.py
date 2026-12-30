@@ -102,7 +102,6 @@ def _write_conn():
         password=_token(), sslmode="require", connect_timeout=30,
         keepalives=1, keepalives_idle=20, keepalives_interval=10, keepalives_count=6,
         options="-c statement_timeout=60000")
-    con.autocommit = True
     return con
 
 
@@ -121,6 +120,9 @@ def main(argv=None) -> int:
 
     from app import queries as q
     from app.db import SLOW_CACHE
+    # The job always COMPUTES. Without this the app functions it calls would hand back the stored
+    # row for a current run, and --force would rewrite the same row without refreshing anything.
+    q._CMP_PRE_OFF_UNTIL[0] = float("inf")
 
     runs = a.run or [r["raw_basename"] for r in q.multi_engine_runs(a.limit)]
     print(f"{len(runs)} run(s) to check; result_version {q._CMP_RESULT_VERSION}", flush=True)
@@ -131,6 +133,7 @@ def main(argv=None) -> int:
         con = _write_conn()
         cur = con.cursor()
         cur.execute(DDL)
+        con.commit()
 
     n_cur = n_done = n_fail = n_rows = 0
     for i, run in enumerate(runs, 1):
@@ -143,7 +146,9 @@ def main(argv=None) -> int:
             cur.execute("""SELECT 1 FROM delimp_engine_comparison WHERE raw_basename = %s
                             AND kind = 'all' AND state_hash = %s AND result_version = %s""",
                         (real, h, q._CMP_RESULT_VERSION))
-            if cur.fetchone():
+            done = cur.fetchone()
+            con.commit()
+            if done:
                 n_cur += 1
                 continue
         if a.max_runs and n_done >= a.max_runs:
@@ -162,14 +167,23 @@ def main(argv=None) -> int:
                 print(f"[{i}/{len(runs)}] searches changed during the read; skipped", flush=True)
                 n_fail += 1
                 continue
-            for kind, ea, eb, r in res:
-                cur.execute(UPSERT, (real, kind, ea, eb, h, q._CMP_RESULT_VERSION,
-                                     json.dumps(plain(r), allow_nan=False)))
-                n_rows += 1
+            # One transaction per run: the skip check above looks at the 'all' row only, so a run
+            # must never be left with a new 'all' row and old pair rows.
+            payload = [(real, kind, ea, eb, h, q._CMP_RESULT_VERSION,
+                        json.dumps(plain(r), allow_nan=False)) for kind, ea, eb, r in res]
+            cur.execute("DELETE FROM delimp_engine_comparison WHERE raw_basename = %s", (real,))
+            for row in payload:
+                cur.execute(UPSERT, row)
+            con.commit()
+            n_rows += len(payload)
             n_done += 1
             print(f"[{i}/{len(runs)}] {len(searches)} searches, {len(res)} results, "
                   f"{time.time() - t:.0f}s", flush=True)
         except Exception as e:                   # one bad run must not stop the rest
+            try:
+                con.rollback()
+            except Exception:
+                pass
             n_fail += 1
             print(f"[{i}/{len(runs)}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True)
     verb = "computed" if a.apply else "would compute"
