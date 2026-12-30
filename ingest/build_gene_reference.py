@@ -21,6 +21,16 @@ without a reference keep the old count-based estimate, which is flagged as an es
 
     python ingest/build_gene_reference.py <hgnc_complete_set.txt>          # dry run
     python ingest/build_gene_reference.py <hgnc_complete_set.txt> --apply
+
+OTHER SPECIES (added 2026-12-29: mouse, cow, dog). NCBI Gene's per-species gene_info file is one
+format for every species, carries the nomenclature authority's symbol (MGI, VGNC) and synonyms,
+and marks protein-coding genes, so one parser serves any taxon:
+
+    python ingest/build_gene_reference.py Mus_musculus.gene_info.gz --ncbi-taxon 10090 [--apply]
+
+Every protein-coding gene is kept, including uncharacterised LOC/Gm placeholders that a FASTA
+never names. They stay in the denominator, so the coverage shown is a floor, not a flattering
+ratio over named genes only.
 """
 import argparse
 import csv
@@ -83,15 +93,60 @@ def parse(path):
     return [(HUMAN, k, v[0], v[1], v[2], SOURCE) for k, v in out.items()], len(rows)
 
 
+def parse_ncbi(path, taxon):
+    """NCBI gene_info(.gz) -> lookup rows for one taxon, protein-coding genes only. Same rule as
+    HGNC: a gene's own symbol wins any collision with another gene's synonym, and a synonym shared
+    by two genes resolves to neither (it cannot say which gene was seen)."""
+    import gzip
+    op = gzip.open if path.endswith(".gz") else open
+    genes = []
+    with op(path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if line.startswith("#") or len(f) < 11 or f[0] != str(taxon) or f[9] != "protein-coding":
+                continue
+            sym = f[2].strip()
+            if not sym or sym == "-":
+                continue
+            auth = f[10].strip()
+            alts = [x.strip() for x in f[4].split("|") if x.strip() and x.strip() != "-"]
+            if auth and auth != "-" and auth != sym:
+                alts.append(auth)
+            genes.append((sym, alts))
+    out, owner = {}, {}
+    for sym, _ in genes:
+        out.setdefault(sym.upper(), (sym, "approved", "protein-coding gene"))
+    ambiguous = set()
+    for sym, alts in genes:
+        for a in alts:
+            k = a.upper()
+            if k in out and out[k][1] == "approved":
+                continue
+            if k in owner and owner[k] != sym:
+                ambiguous.add(k)
+                continue
+            owner[k] = sym
+            out[k] = (sym, "alias", "protein-coding gene")
+    for k in ambiguous:
+        out.pop(k, None)
+    n_genes = len({v[0] for v in out.values() if v[1] == "approved"})
+    return [(int(taxon), k, v[0], v[1], v[2], "NCBI_gene_info") for k, v in out.items()], n_genes
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("hgnc")
+    ap.add_argument("hgnc", help="HGNC complete set, or an NCBI gene_info file with --ncbi-taxon")
+    ap.add_argument("--ncbi-taxon", type=int, help="load this taxon from an NCBI gene_info file")
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args()
     if not os.path.exists(a.hgnc):
         sys.exit(f"no such file: {a.hgnc}")
+    if a.ncbi_taxon == HUMAN:
+        sys.exit("human comes from HGNC; do not load it from NCBI over the HGNC rows")
 
-    rows, n_genes = parse(a.hgnc)
+    taxon = a.ncbi_taxon or HUMAN
+    source = "NCBI_gene_info" if a.ncbi_taxon else SOURCE
+    rows, n_genes = parse_ncbi(a.hgnc, taxon) if a.ncbi_taxon else parse(a.hgnc)
     from collections import Counter
     kinds = Counter(r[3] for r in rows)
     print(f"{n_genes:,} approved protein-coding genes; {len(rows):,} lookup keys {dict(kinds)}")
@@ -106,7 +161,7 @@ def main():
 
     cur.execute(DDL); conn.commit()
     cur.execute("DELETE FROM delimp_gene_reference WHERE taxon_id = %s AND source = %s",
-                (HUMAN, SOURCE))
+                (taxon, source))
     import psycopg2.extras
     psycopg2.extras.execute_values(cur, """
         INSERT INTO delimp_gene_reference
@@ -123,18 +178,20 @@ def main():
         WITH obs AS (
           SELECT DISTINCT upper(btrim(g)) AS sym
           FROM delimp_mv_species_proteins, unnest(string_to_array(gene, ';')) g
-          WHERE organism_name = 'Homo sapiens' AND gene IS NOT NULL AND btrim(g) <> ''
+          WHERE organism_name IN (SELECT DISTINCT organism_name FROM delimp_sample_metadata
+                                   WHERE organism_taxon_id = %s)
+            AND gene IS NOT NULL AND btrim(g) <> ''
         )
         SELECT count(*)                                             AS observed_symbols,
                count(*) FILTER (WHERE r.symbol_upper IS NOT NULL)    AS resolvable,
                count(DISTINCT r.approved_symbol)                     AS distinct_genes
         FROM obs LEFT JOIN delimp_gene_reference r
-          ON r.taxon_id = 9606 AND r.symbol_upper = obs.sym""")
+          ON r.taxon_id = %s AND r.symbol_upper = obs.sym""", (taxon, taxon))
     obs, resolvable, genes = cur.fetchone()
     cur.execute("""SELECT count(DISTINCT approved_symbol) FROM delimp_gene_reference
-                   WHERE taxon_id = %s""", (HUMAN,))
+                   WHERE taxon_id = %s""", (taxon,))
     denom = cur.fetchone()[0]
-    print(f"\nHUMAN COVERAGE, measured rather than estimated:")
+    print(f"\nCOVERAGE for taxon {taxon}, any evidence (the site applies a stricter bar):")
     print(f"   observed distinct symbols   {obs:,}")
     print(f"   resolve to a coding gene    {resolvable:,}  ({100*resolvable/max(obs,1):.1f}%)")
     print(f"   DISTINCT genes covered      {genes:,} of {denom:,}  = {100*genes/max(denom,1):.1f}%")
@@ -143,7 +200,8 @@ def main():
 
     import versions as V
     V.record_run(cur, "gene_reference", "1.0.0",
-                 notes=f"HGNC {n_genes} genes, {len(rows)} keys; human coverage {genes}/{denom}")
+                 notes=f"{source} taxon {taxon}: {n_genes} genes, {len(rows)} keys; "
+                       f"any-evidence coverage {genes}/{denom}")
     conn.commit(); conn.close()
     print("DONE")
 
