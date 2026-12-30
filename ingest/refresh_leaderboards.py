@@ -213,6 +213,9 @@ def _swap_sql(mv: str) -> str:
 def _swap(cur, con):
     import re
     built = []
+    # The joins to raw_files make the two largest builds slower than a plain REFRESH; a timeout
+    # here costs nothing but the run (the live views are untouched until the exchange).
+    cur.execute("SET statement_timeout = '6h'")
     for mv in _MVS:
         t = time.time()
         cur.execute(f"DROP MATERIALIZED VIEW IF EXISTS {mv}_new CASCADE")   # leftover of a failed run
