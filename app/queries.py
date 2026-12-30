@@ -4519,14 +4519,29 @@ _RUN_ROWS_TTL = 600.0
 # side by side is what the server cannot afford. Requests for the same result wait, then read it
 # from the cache instead of computing it again.
 _CMP_LOCK = _threading.Lock()
+_CMP_WAIT_S = 90.0
+
+
+def _evict_run_rows(stamp: float) -> None:
+    """Free the kept rows when their time is up, even if no later request arrives."""
+    with _RUN_ROWS_LOCK:
+        if _RUN_ROWS.get("t") == stamp:
+            _RUN_ROWS.clear()
 
 
 def _cmp_cached(key: str, producer):
     hit = SLOW_CACHE.cached(key)
     if hit is not None:
         return hit
-    with _CMP_LOCK:
+    # Bounded wait: a cold deep run can hold the lock for minutes, and every waiter is a parked
+    # server thread. Past the bound the caller is told to retry; nothing is cached.
+    if not _CMP_LOCK.acquire(timeout=_CMP_WAIT_S):
+        return {"error": "The server is busy computing another engine comparison. "
+                         "Try again in a minute.", "busy": True}
+    try:
         return SLOW_CACHE.get_or_set(key, producer)
+    finally:
+        _CMP_LOCK.release()
 
 
 def _engine_run_rows(search_id: str, raw_basename: str):
@@ -4538,6 +4553,9 @@ def _engine_run_rows(search_id: str, raw_basename: str):
         if _RUN_ROWS.get("run") != raw_basename or now - _RUN_ROWS.get("t", 0) > _RUN_ROWS_TTL:
             _RUN_ROWS.clear()           # rows of ONE run at a time: memory stays bounded
             _RUN_ROWS.update(run=raw_basename, t=now, data={})
+            tm = _threading.Timer(_RUN_ROWS_TTL, _evict_run_rows, args=(now,))
+            tm.daemon = True
+            tm.start()
         hit = _RUN_ROWS["data"].get(key)
     if hit is not None:
         return hit

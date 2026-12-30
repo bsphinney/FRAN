@@ -92,3 +92,27 @@ def test_only_one_comparison_runs_at_a_time_and_waiters_reuse_the_result():
     [t.start() for t in ts]; [t.join() for t in ts]
     assert peak[0] == 1          # never two at once
     assert made[0] == 1          # the two waiters on the same key read the cached result
+
+
+def test_kept_rows_are_freed_when_their_time_is_up(monkeypatch):
+    monkeypatch.setattr(q, "_engine_precursor_rows", lambda s, rb: [])
+    monkeypatch.setattr(q, "_engine_protein_rows", lambda s, rb: [])
+    monkeypatch.setattr(q, "_RUN_ROWS_TTL", 0.1)
+    q._RUN_ROWS.clear()
+    q._engine_run_rows("s1", "runA")
+    assert q._RUN_ROWS.get("run") == "runA"
+    time.sleep(0.4)
+    assert q._RUN_ROWS == {}                      # freed with no later request
+
+
+def test_a_waiter_gives_up_with_a_busy_answer_instead_of_parking_forever(monkeypatch):
+    monkeypatch.setattr(q, "_CMP_WAIT_S", 0.05)
+    key = f"test_cmp_busy:{time.time()}"
+    assert q._CMP_LOCK.acquire(timeout=1)
+    try:
+        out = q._cmp_cached(key, lambda: {"ok": True})
+    finally:
+        q._CMP_LOCK.release()
+    assert out.get("busy") and "error" in out
+    assert q.SLOW_CACHE.cached(key) is None       # the busy answer is not kept
+    assert q._cmp_cached(key, lambda: {"ok": True}) == {"ok": True}
