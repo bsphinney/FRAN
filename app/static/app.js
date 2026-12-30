@@ -1,4 +1,9 @@
 /* DE-LIMP Corpus Browser — SPA */
+const covPct=p=>p&&p.pct!=null?`<span class="text-teal">${p.pct}%</span>`:'<span class="text-slate-500">—</span>';
+const covLine=(p,scope)=>{if(!p)return'';
+      if(p.measured){const e=p.evidence||{};return `<div class="mt-2 text-[11px] text-slate-500"><b class="text-teal">${p.pct}%</b> of protein-coding <b>genes</b> have solid evidence, <b>added up over all runs</b>${scope} (not one experiment): <b>${fmt(p.n_covered)}</b> of <b>${fmt(p.ref_genes)}</b> reference genes. Solid means a protein group that names only that gene, with ${e.min_peptides||2} or more peptides, in ${e.min_searches||2} or more searches. Counting any single identification would give <b class="text-amber-300">${p.pct_any}%</b> (${fmt(p.n_any)}), but each search lets through about 1% false protein groups and over thousands of searches those add up.</div>`;}
+      if(p.over_reference)return `<div class="mt-2 text-[11px] text-slate-500">No coverage figure: the ${fmt(p.n_observed_symbols)} distinct gene names seen exceed the ${fmt(p.ref_genes)} protein-coding genes in the NCBI reference, because the names include aliases, non-coding entries and contaminants.</div>`;
+      return `<div class="mt-2 text-[11px] text-slate-500">≈ <b class="text-teal">${p.pct}%</b>, a rough estimate: ${fmt(p.n_observed_symbols)} distinct gene names ÷ ${fmt(p.ref_genes)} NCBI protein-coding genes, <b>added up over all runs</b>${scope}. Names seen once count, so this runs high.</div>`;};
 const $ = (s, r=document) => r.querySelector(s);
 const view = $('#view');
 let charts = {};
@@ -2007,7 +2012,7 @@ async function renderSpeciesShowcase(){
     const pctCell=p=>p&&p.pct!=null?`<span class="font-bold text-teal">${p.pct}%</span> <span class="text-[10px] text-slate-500">${fmt(p.ref_genes)} genes</span>`:'<span class="text-slate-600">—</span>';
     const mpRows=mp.map(o=>[spName(o.organism),commonName(o.organism)?`<span class="text-slate-400">${esc(commonName(o.organism))}</span>`:'—',`<span class="font-bold text-emerald-300">${fmt(o.n_genes)}</span>${o.n_protein_groups!=null?` <span class="text-[10px] text-slate-500">${fmt(o.n_protein_groups)} groups</span>`:''}`,pctCell(o.pct_proteome)]);
     const deepest=`<div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">🧬 Deepest proteomes</h3>
-      <p class="text-[11px] text-slate-500 mb-3">Species with the most distinct <b>genes</b> identified — proteome depth. <b>% of genes</b> = distinct genes ÷ the organism's NCBI protein-coding gene count, <b>summed across all runs of that species</b> (cumulative — not one experiment; this is gene-presence, not isoform/proteoform coverage, which is far lower). The raw protein-<i>group</i> count over-counts (one protein → many group strings across FASTAs).</p>
+      <p class="text-[11px] text-slate-500 mb-3">Species with the most distinct <b>genes</b> identified — proteome depth. <b>% of genes</b> = genes with solid evidence ÷ the reference gene count where a gene reference is loaded (human), otherwise a rough estimate from distinct gene names ÷ the NCBI protein-coding count; both <b>added up over all runs of that species</b>, not one experiment. The raw protein-<i>group</i> count over-counts (one protein → many group strings across FASTAs).</p>
       ${mp.length?lbTable(['Species','Common name','Distinct genes','% of genes'],mpRows,mp.map(o=>`go('species','${(o.organism||'').replace(/'/g,"\\'")}')`)):empty('No per-species protein counts yet — the matview is still being built.')}</div>`;
 
     // --- rarest / seen-once club ---
@@ -2028,8 +2033,8 @@ async function renderSpeciesShowcase(){
         ${spCm?`<div class="text-slate-400">${esc(spCm)}</div>`:''}
         <span class="text-[11px] px-2 py-0.5 rounded bg-white/5 text-slate-400">${esc(sp.taxon_group)} <span class="text-slate-600">(heuristic)</span></span></div>
       <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 mt-4">
-        ${stat('Distinct genes',sp.n_genes!=null?fmt(sp.n_genes):'—')}${sp.pct_proteome?stat('Gene coverage',`<span class="text-teal">${sp.pct_proteome.pct}%</span>`):''}${stat('Protein groups',fmt(sp.n_protein_groups))}${stat('Runs',sp.n_runs!=null?fmt(sp.n_runs):'—')}${stat('Taxon ID',sp.organism_taxon_id?esc(sp.organism_taxon_id):'—')}</div>
-      ${sp.pct_proteome?`<div class="mt-2 text-[11px] text-slate-500">≈ <b class="text-teal">${sp.pct_proteome.pct}%</b> of protein-coding <b>genes</b> seen at least once, <b>cumulative across all runs</b> (not one experiment): <b>${fmt(sp.n_genes)}</b> of <b>${fmt(sp.pct_proteome.ref_genes)}</b> NCBI genes${sp.pct_proteome.isoform_pct!=null?` · only <b class="text-amber-300">${sp.pct_proteome.isoform_pct}%</b> at isoform level (${fmt(sp.pct_proteome.reviewed_isoforms)} reviewed isoforms)`:''}.</div>`:''}
+        ${stat('Distinct genes',sp.n_genes!=null?fmt(sp.n_genes):'—')}${sp.pct_proteome?stat('Gene coverage',covPct(sp.pct_proteome)):''}${stat('Protein groups',fmt(sp.n_protein_groups))}${stat('Runs',sp.n_runs!=null?fmt(sp.n_runs):'—')}${stat('Taxon ID',sp.organism_taxon_id?esc(sp.organism_taxon_id):'—')}</div>
+      ${covLine(sp.pct_proteome,'')}
       <div class="mt-3 text-sm">${spName(sp.organism)} <span class="text-slate-500">— open its page →</span></div></div>`:'';
 
     // --- taxonomic breadth (heuristic, by genus) ---
@@ -2053,7 +2058,7 @@ async function renderSpeciesShowcase(){
       o.n_protein_groups!=null?`<span class="text-slate-400">${fmt(o.n_protein_groups)}</span>`:'—',
       o.organism_taxon_id?`<span class="text-slate-500 text-xs">${esc(o.organism_taxon_id)}</span>`:'—'];});
     const allCard=`<div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">📋 All species (${fmt(allsp.length)})</h3>
-      <p class="text-[11px] text-slate-500 mb-3">Every identified organism in the corpus, sorted by run count — <b>click any row</b> to open its page. <b>Distinct genes</b> = proteome depth; <b>% of genes</b> = genes ÷ NCBI protein-coding count, <b>cumulative across all runs</b> (gene-presence, not isoform/proteoform coverage); <b>protein groups</b> = raw DIA-NN group strings (over-counts). Use the search box up top to jump to one by name (e.g. "dog", "yeast").</p>
+      <p class="text-[11px] text-slate-500 mb-3">Every identified organism in the corpus, sorted by run count — <b>click any row</b> to open its page. <b>Distinct genes</b> = proteome depth; <b>% of genes</b> = genes with solid evidence ÷ reference genes (human), otherwise a rough estimate from gene names ÷ NCBI protein-coding count, <b>added up over all runs</b>; <b>protein groups</b> = raw DIA-NN group strings (over-counts). Use the search box up top to jump to one by name (e.g. "dog", "yeast").</p>
       ${allsp.length?lbTable(['Species','Common name','Group','Runs','Distinct genes','% of genes','Protein groups','Taxon ID'],allRows,allsp.map(o=>`go('species','${(o.organism||'').replace(/'/g,"\\'")}')`)):empty('No species yet.')}</div>`;
 
     $('#sp_body').innerHTML=hero+sampled+deepest+rareCard+spotlight+breadth+allCard;
@@ -2236,9 +2241,9 @@ async function renderSpecies(name){
           ${cm?`<div class="text-slate-400">${esc(cm)}</div>`:''}
           <div id="spWiki" class="text-sm text-slate-300 mt-3 leading-relaxed">Loading fun facts…</div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
-            ${stat('Distinct genes',d.n_genes!=null?fmt(d.n_genes):'—')}${d.pct_proteome?stat('Gene coverage',`<span class="text-teal">${d.pct_proteome.pct}%</span>`):''}${stat('Protein groups',fmt(d.n_protein_groups))}${stat('Runs',fmt(d.n_runs))}${stat('Searches',fmt(d.n_searches))}${stat('Contaminant flags',fmt(d.n_contaminants))}
+            ${stat('Distinct genes',d.n_genes!=null?fmt(d.n_genes):'—')}${d.pct_proteome?stat('Gene coverage',covPct(d.pct_proteome)):''}${stat('Protein groups',fmt(d.n_protein_groups))}${stat('Runs',fmt(d.n_runs))}${stat('Searches',fmt(d.n_searches))}${stat('Contaminant flags',fmt(d.n_contaminants))}
           </div>
-          ${d.pct_proteome?`<div class="mt-2 text-[11px] text-slate-500">≈ <b class="text-teal">${d.pct_proteome.pct}%</b> of protein-coding <b>genes</b> seen at least once, <b>cumulative across all runs</b> of this species (not one experiment): <b>${fmt(d.n_genes)}</b> of <b>${fmt(d.pct_proteome.ref_genes)}</b> NCBI genes${d.pct_proteome.isoform_pct!=null?` · only <b class="text-amber-300">${d.pct_proteome.isoform_pct}%</b> at isoform level (${fmt(d.pct_proteome.reviewed_isoforms)} reviewed isoforms)`:''}.</div>`:''}
+          ${covLine(d.pct_proteome,' of this species')}
         </div>
       </div>
     </div>

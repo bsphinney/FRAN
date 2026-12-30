@@ -149,8 +149,11 @@ def _proteome_reference() -> dict[int, dict[str, Any]]:
 
 
 def _pct_proteome(n_genes, taxon_id, ref=None):
-    """'% of proteome identified' = cleaned distinct genes / NCBI protein-coding genes, plus the
-    reference numbers (incl. UniProt isoform-inclusive count). None when no NCBI reference for the taxon."""
+    """ESTIMATE of gene coverage for species with no gene reference loaded: cleaned distinct gene
+    names / NCBI protein-coding genes. The numerator is "distinct strings we saw" (aliases,
+    non-coding and contaminant names included), so it can exceed the reference. When it does there
+    is no estimate: pct is None and over_reference is set. It used to be capped, which printed
+    "100% of human genes" from 26,011 names against 20,076 genes. None when no NCBI reference."""
     try:
         tid = int(taxon_id) if taxon_id else None
     except (TypeError, ValueError):
@@ -159,12 +162,96 @@ def _pct_proteome(n_genes, taxon_id, ref=None):
     denom = (r or {}).get("ncbi") or 0
     if not denom or not n_genes:
         return None
-    iso = (r or {}).get("isoforms")
-    return {"pct": min(100, round(100 * n_genes / denom)), "ref_genes": denom,
-            "reviewed": (r or {}).get("reviewed"), "reviewed_isoforms": iso,
-            # honest second number: gene coverage is NOT proteoform coverage. At isoform
-            # resolution the same observed-gene set covers far less (human ~45% vs ~96%).
-            "isoform_pct": (min(100, round(100 * n_genes / iso)) if iso else None)}
+    over = n_genes > denom
+    return {"pct": None if over else round(100 * n_genes / denom), "ref_genes": denom,
+            "measured": False, "over_reference": over, "n_observed_symbols": n_genes,
+            "reviewed": (r or {}).get("reviewed"), "reviewed_isoforms": (r or {}).get("isoforms")}
+
+
+# Evidence a gene needs before it counts as covered. "Seen at least once" is not a usable bar for a
+# corpus this size: every search admits about 1% false protein groups, and over thousands of
+# searches those add up to nearly every gene in the database. On 2026-12-29 the any-evidence count
+# for human was 18,824 of 19,297 genes (98%), including 342 of the 419 olfactory receptor genes,
+# which are not expressed in the tissues the corpus holds. With the bar below it was 15,392 (80%)
+# and at most 5 olfactory receptors.
+COVERAGE_EVIDENCE = {"min_peptides": 2, "min_searches": 2, "single_gene_group": True}
+
+
+def _coverage_dict(n_any, n_confident, n_reference, n_observed_symbols=None):
+    """Shape of a MEASURED coverage figure. pct is the confident one; pct_any is kept so the page
+    can show how much the loose count overstates."""
+    if not n_reference:
+        return None
+    return {"pct": round(100 * n_confident / n_reference), "ref_genes": int(n_reference),
+            "measured": True, "over_reference": False,
+            "n_covered": int(n_confident), "n_any": int(n_any),
+            "pct_any": round(100 * n_any / n_reference),
+            "n_observed_symbols": n_observed_symbols, "evidence": dict(COVERAGE_EVIDENCE)}
+
+
+def _reference_taxa() -> set[int]:
+    """Taxa with a gene reference loaded (approved symbols, aliases, previous symbols)."""
+    def _p() -> set[int]:
+        try:
+            return {int(r["taxon_id"]) for r in query(
+                "SELECT DISTINCT taxon_id FROM delimp_gene_reference",
+                tables=["delimp_gene_reference"]) if r.get("taxon_id")}
+        except Exception:  # noqa: BLE001 - table absent
+            return set()
+    return SLOW_CACHE.get_or_set("gene_reference_taxa", _p)
+
+
+def _measured_gene_coverage(name: str, taxon_id, n_observed_symbols=None):
+    """Coverage of the species' protein-coding genes, each observed symbol resolved through the
+    gene reference. A gene is covered when some protein group names only that gene and was seen
+    with min_peptides or more peptides in min_searches or more searches. None when the species
+    has no reference or the query fails (callers fall back to the estimate)."""
+    try:
+        tid = int(taxon_id) if taxon_id else None
+    except (TypeError, ValueError):
+        tid = None
+    if not tid or tid not in _reference_taxa():
+        return None
+    def _p():
+        try:
+            row = query(
+                """WITH obs AS (
+                     SELECT upper(btrim(g)) AS sym,
+                            (array_length(string_to_array(gene, ';'), 1) = 1
+                             AND max_pep >= %s AND n_searches >= %s) AS strong
+                     FROM delimp_mv_species_proteins, unnest(string_to_array(gene, ';')) g
+                     WHERE organism_name = %s AND gene IS NOT NULL AND btrim(g) <> ''),
+                   j AS (
+                     SELECT r.approved_symbol AS a, bool_or(obs.strong) AS strong
+                     FROM obs JOIN delimp_gene_reference r
+                       ON r.taxon_id = %s AND r.symbol_upper = obs.sym
+                     GROUP BY 1)
+                   SELECT COUNT(*) AS n_any, COUNT(*) FILTER (WHERE strong) AS n_confident,
+                          (SELECT COUNT(DISTINCT approved_symbol) FROM delimp_gene_reference
+                            WHERE taxon_id = %s) AS n_reference
+                   FROM j""",
+                (COVERAGE_EVIDENCE["min_peptides"], COVERAGE_EVIDENCE["min_searches"], name, tid, tid),
+                tables=["delimp_mv_species_proteins", "delimp_gene_reference"],
+                fetch="one", timeout_ms=30000)
+        except Exception:  # noqa: BLE001
+            return None
+        if not row or not row.get("n_any"):
+            return None
+        return _coverage_dict(int(row["n_any"]), int(row["n_confident"] or 0),
+                              int(row["n_reference"] or 0), n_observed_symbols)
+    return SLOW_CACHE.get_or_set(f"gene_coverage_{name}_{tid}", _p)
+
+
+def _species_coverage(name, n_genes, taxon_id, ref=None):
+    """Measured coverage where a gene reference exists, else the estimate. One rule for the
+    species page, the spotlight card and both tables, so they cannot disagree."""
+    est = _pct_proteome(n_genes, taxon_id, ref)
+    m = _measured_gene_coverage(name, taxon_id, n_genes)
+    if not m:
+        return est
+    m["reviewed"] = (est or {}).get("reviewed")
+    m["reviewed_isoforms"] = (est or {}).get("reviewed_isoforms")
+    return m
 
 
 def _page(limit: int | None, offset: int | None) -> tuple[int, int]:
@@ -512,38 +599,7 @@ def species_detail(name: str) -> dict[str, Any]:
                         (name,), tables=["delimp_sample_metadata"], fetch="val")
         except Exception:  # noqa: BLE001
             tax = None
-        # MEASURED coverage: resolve every observed symbol through HGNC (approved + alias +
-        # previous) and count DISTINCT approved protein-coding genes. Without this the numerator is
-        # "distinct strings we saw" — for human ~25,200 against a 19,297-gene proteome, because 31%
-        # of those symbols are non-coding, pseudogene, IG/TCR variable, contaminant or non-human,
-        # and obsolete spellings of one gene counted as several. Species with no reference loaded
-        # keep the estimate.
-        covered = None
-        if tax:
-            try:
-                covered = query(
-                    """WITH obs AS (
-                         SELECT DISTINCT upper(btrim(g)) AS sym
-                         FROM delimp_mv_species_proteins, unnest(string_to_array(gene, ';')) g
-                         WHERE organism_name = %s AND gene IS NOT NULL AND btrim(g) <> '')
-                       SELECT COUNT(DISTINCT r.approved_symbol) AS n_covered,
-                              (SELECT COUNT(DISTINCT approved_symbol) FROM delimp_gene_reference
-                                WHERE taxon_id = %s) AS n_reference
-                       FROM obs JOIN delimp_gene_reference r
-                         ON r.taxon_id = %s AND r.symbol_upper = obs.sym""",
-                    (name, tax, tax),
-                    tables=["delimp_mv_species_proteins", "delimp_gene_reference"],
-                    fetch="one", timeout_ms=15000)
-            except Exception:  # noqa: BLE001 — reference absent for this species
-                covered = None
-        pct_proteome = _pct_proteome(n_genes, tax)
-        if covered and covered.get("n_covered") and covered.get("n_reference"):
-            nc, nr = int(covered["n_covered"]), int(covered["n_reference"])
-            pct_proteome = {"pct": round(100 * nc / nr), "ref_genes": nr, "measured": True,
-                            "n_covered": nc, "n_observed_symbols": n_genes,
-                            "reviewed": (pct_proteome or {}).get("reviewed"),
-                            "reviewed_isoforms": (pct_proteome or {}).get("reviewed_isoforms"),
-                            "isoform_pct": (pct_proteome or {}).get("isoform_pct")}
+        pct_proteome = _species_coverage(name, n_genes, tax)
         # n_proteins stays the SAMPLE size (it drives the cool-stats), but n_protein_groups is the
         # exact corpus figure -- reporting the cap (a flat 25,000 for human) as a count was the same
         # bug as n_genes.
@@ -1732,7 +1788,7 @@ def species_showcase() -> dict[str, Any]:
         tid_by_org = {r["organism"]: r.get("organism_taxon_id") for r in runs}
         most_proteins = [{"organism": r["organism"], "n_genes": int(r["n_genes"] or 0),
                           "n_protein_groups": int(r["n_protein_groups"] or 0),
-                          "pct_proteome": _pct_proteome(int(r["n_genes"] or 0), tid_by_org.get(r["organism"]), pref)}
+                          "pct_proteome": _species_coverage(r["organism"], int(r["n_genes"] or 0), tid_by_org.get(r["organism"]), pref)}
                          for r in prot[:8]]
 
         # --- heuristic taxonomic breadth (by genus) ---
@@ -1771,7 +1827,7 @@ def species_showcase() -> dict[str, Any]:
             "n_runs": int(r["n_runs"] or 0),
             "n_genes": genes_by_org.get(r["organism"]),
             "n_protein_groups": prot_by_org.get(r["organism"]),
-            "pct_proteome": _pct_proteome(genes_by_org.get(r["organism"]), r.get("organism_taxon_id"), pref),
+            "pct_proteome": _species_coverage(r["organism"], genes_by_org.get(r["organism"]), r.get("organism_taxon_id"), pref),
             "taxon_group": _taxon_group(r["organism"]),
         } for r in runs]
 
