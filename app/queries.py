@@ -4538,6 +4538,9 @@ def _evict_run_rows(stamp: float) -> None:
 import hashlib as _hashlib
 import json as _json
 _CMP_STORE_MAX_FILES = 4000
+# A saved result is dropped after this long whatever happens. The file name follows loads and
+# reloads, but not a repair that rewrites q-values in place without touching the load time.
+_CMP_STORE_MAX_AGE_S = float(os.environ.get("FRAN_CMP_STORE_MAX_AGE_H", "168")) * 3600.0
 
 
 def _cmp_store_dir():
@@ -4577,6 +4580,8 @@ def _cmp_store_read(path):
     if not path:
         return None
     try:
+        if _time.time() - os.path.getmtime(path) > _CMP_STORE_MAX_AGE_S:
+            return None
         with open(path, "r", encoding="utf-8") as fh:
             val = _json.load(fh)
         return val if isinstance(val, dict) and val else None
@@ -4590,14 +4595,21 @@ def _cmp_store_write(path, value) -> None:
         return
     if value.get("error") or value.get("busy") or value.get("_partial"):
         return
+    tmp = f"{path}.{os.getpid()}.{_threading.get_ident()}.tmp"
     try:
         from fastapi.encoders import jsonable_encoder
         d = os.path.dirname(path)
         os.makedirs(d, exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.{_threading.get_ident()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            _json.dump(jsonable_encoder(value), fh)
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                _json.dump(jsonable_encoder(value), fh)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.remove(tmp)                         # no half-written file left behind
+            except OSError:
+                pass
+            return
         names = [n for n in os.listdir(d) if n.endswith(".json")]
         if len(names) > _CMP_STORE_MAX_FILES:          # oldest out; results for reloaded
             full = sorted((os.path.join(d, n) for n in names), key=os.path.getmtime)  # searches end here

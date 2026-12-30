@@ -92,4 +92,24 @@ def test_old_files_are_removed_past_the_limit(store, monkeypatch):
         q._cmp_store_write(str(p), {"n": i})
         os.utime(p, (1000 + i, 1000 + i))
     left = sorted(x.name for x in d.glob("*.json"))
-    assert len(left) <= 4 and "f0.json" not in left and "f5.json" in left
+    assert left == ["f3.json", "f4.json", "f5.json"]
+
+
+def test_a_saved_result_expires(store, monkeypatch):
+    calls = []
+    def prod():
+        calls.append(1)
+        return {"n": len(calls)}
+    q._cmp_cached("k:run1", prod, "run1")
+    path = q._cmp_store_path("k:run1", "run1")
+    old = os.path.getmtime(path) - q._CMP_STORE_MAX_AGE_S - 60
+    os.utime(path, (old, old))
+    SLOW_CACHE.clear()
+    assert q._cmp_cached("k:run1", prod, "run1") == {"n": 2}
+
+
+def test_a_failed_write_leaves_no_temporary_file(store, monkeypatch):
+    d, _ = store
+    monkeypatch.setattr(q._json, "dump", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    q._cmp_store_write(str(d / "z.json"), {"n": 1})
+    assert list(d.iterdir()) == []
