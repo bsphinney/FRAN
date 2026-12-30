@@ -27,19 +27,21 @@ _MVS = ("delimp_mv_corpus_stats", "delimp_mv_top_proteins", "delimp_mv_top_genes
 
 _CREATE = {
     "delimp_mv_top_peptides": """CREATE MATERIALIZED VIEW IF NOT EXISTS delimp_mv_top_peptides AS
-      SELECT stripped_seq, COUNT(*) AS n_obs, COUNT(DISTINCT raw_path) AS n_runs,
-             COUNT(DISTINCT search_id) AS n_searches, COUNT(DISTINCT charge) AS n_charges,
-             bool_or(im IS NOT NULL) AS has_im
-      FROM delimp_precursors GROUP BY stripped_seq ORDER BY n_runs DESC, n_obs DESC LIMIT 100000""",
+      SELECT p.stripped_seq, COUNT(*) AS n_obs, COUNT(DISTINCT rf.raw_basename) AS n_runs,
+             COUNT(DISTINCT p.search_id) AS n_searches, COUNT(DISTINCT p.charge) AS n_charges,
+             bool_or(p.im IS NOT NULL) AS has_im
+      FROM delimp_precursors p JOIN raw_files rf ON rf.raw_path = p.raw_path GROUP BY p.stripped_seq ORDER BY n_runs DESC, n_obs DESC LIMIT 100000""",
     "delimp_mv_top_proteins": """CREATE MATERIALIZED VIEW IF NOT EXISTS delimp_mv_top_proteins AS
-      SELECT protein_group, MAX(gene) AS gene, COUNT(DISTINCT search_id) AS n_searches,
-             COUNT(DISTINCT raw_path) AS n_runs, SUM(n_precursors) AS sum_precursors,
-             bool_or(is_contaminant) AS any_contaminant
-      FROM delimp_proteins GROUP BY protein_group ORDER BY n_runs DESC, sum_precursors DESC NULLS LAST LIMIT 5000""",
+      SELECT p.protein_group, MAX(p.gene) AS gene, COUNT(DISTINCT p.search_id) AS n_searches,
+             COUNT(DISTINCT rf.raw_basename) AS n_runs, SUM(p.n_precursors) AS sum_precursors,
+             bool_or(p.is_contaminant) AS any_contaminant
+      FROM delimp_proteins p JOIN raw_files rf ON rf.raw_path = p.raw_path GROUP BY p.protein_group ORDER BY n_runs DESC, sum_precursors DESC NULLS LAST LIMIT 5000""",
     "delimp_mv_top_genes": """CREATE MATERIALIZED VIEW IF NOT EXISTS delimp_mv_top_genes AS
-      SELECT gene, COUNT(DISTINCT protein_group) AS n_groups, COUNT(DISTINCT search_id) AS n_searches,
-             COUNT(DISTINCT raw_path) AS n_runs
-      FROM delimp_proteins WHERE gene IS NOT NULL AND gene<>'' GROUP BY gene ORDER BY n_runs DESC, n_searches DESC LIMIT 5000""",
+      SELECT p.gene, COUNT(DISTINCT p.protein_group) AS n_groups, COUNT(DISTINCT p.search_id) AS n_searches,
+             COUNT(DISTINCT rf.raw_basename) AS n_runs
+      FROM delimp_proteins p JOIN raw_files rf ON rf.raw_path = p.raw_path
+      WHERE p.gene IS NOT NULL AND p.gene<>'' AND lower(p.gene) NOT IN ('nan','none','null','na')
+      GROUP BY p.gene ORDER BY n_runs DESC, n_searches DESC LIMIT 5000""",
     # im > 0.3: exclude precursors with no real ion mobility (DIA-NN writes 0 when 1/K0 was
     # never determined; Orbitrap has none) — those would smear a false band along 1/K0=0.
     "delimp_mv_im_scatter": """CREATE MATERIALIZED VIEW IF NOT EXISTS delimp_mv_im_scatter AS
@@ -49,11 +51,15 @@ _CREATE = {
                -- writer and is 100% NULL, so this matview faithfully carried 20,000 NULLs out to
                -- the Ion Mobility scatter (audit 2026-09-16). Guarded: ln() is undefined at <= 0.
                CASE WHEN intensity > 0 THEN ln(intensity) / ln(2) END AS intensity_log2
-        FROM delimp_precursors WHERE im > 0.3 AND rt IS NOT NULL
+        FROM delimp_precursors TABLESAMPLE SYSTEM (0.5) WHERE im > 0.3 AND rt IS NOT NULL
           -- drop mis-predicted iRT (corpus has stray -2900 and 3e12 values) so the iRT axis
           -- isn't blown out; real Biognosys-scale iRT sits well within [-100,300].
           AND (irt IS NULL OR (irt > -100 AND irt < 300))
-        ORDER BY stripped_seq, charge) q LIMIT 20000""",
+        -- The 20,000 kept are chosen by a hash of the precursor, from a page sample of the
+        -- table. Before 2026-12-30 this was ORDER BY stripped_seq ... LIMIT 20000 with no
+        -- sampling: the alphabetically first 20,000 precursors (AAAA..., AAAC...), shown on the
+        -- dashboard as "the corpus".
+        ORDER BY stripped_seq, charge) q ORDER BY md5(stripped_seq || charge::text) LIMIT 20000""",
     # EXACT distinct counts for the dashboard header. The planner's pg_stats.n_distinct
     # estimate is wildly low for high-cardinality columns (it read 43k for stripped_seq vs a
     # true 356k — ANALYZE samples ~30k of 16M rows and under-counts when values are near-unique).
@@ -79,12 +85,16 @@ _CREATE = {
     # delimp_proteins per species can exceed the 30s web timeout, so the page reads this
     # precomputed view (indexed on organism_name -> sub-second).
     "delimp_mv_species_proteins": """CREATE MATERIALIZED VIEW IF NOT EXISTS delimp_mv_species_proteins AS
-      SELECT m.organism_name, p.protein_group, MAX(p.gene) AS gene,
-             COUNT(DISTINCT p.raw_path) AS n_runs, COUNT(DISTINCT p.search_id) AS n_searches,
+      SELECT m.organism_name, MAX(m.organism_taxon_id) AS organism_taxon_id,
+             p.protein_group, MAX(p.gene) AS gene,
+             COUNT(DISTINCT rf.raw_basename) AS n_runs, COUNT(DISTINCT p.search_id) AS n_searches,
              SUM(p.n_precursors) AS sum_prec, MAX(p.n_unique_peptides) AS max_pep,
              AVG(NULLIF(p.intensity,0)) AS mean_int, bool_or(p.is_contaminant) AS contam
       FROM delimp_proteins p JOIN delimp_sample_metadata m ON m.raw_path = p.raw_path
+      JOIN raw_files rf ON rf.raw_path = p.raw_path
       WHERE m.organism_name IS NOT NULL AND m.organism_name <> ''
+        AND lower(trim(m.organism_name)) NOT IN ('unknown','unknwon','none','nan','null','n/a','na','undetermined')
+        AND m.organism_name NOT LIKE 'translate%table%'
         AND p.protein_group IS NOT NULL AND p.protein_group <> ''
       GROUP BY m.organism_name, p.protein_group;
       CREATE INDEX IF NOT EXISTS idx_mv_species_proteins_org ON delimp_mv_species_proteins (organism_name)""",
@@ -92,7 +102,9 @@ _CREATE = {
     # instead of a live 499k-row GROUP BY (which timed out on the web node). DEPENDS ON
     # delimp_mv_species_proteins, so it's last in _MVS (refreshed after it).
     "delimp_mv_protein_agg": """CREATE MATERIALIZED VIEW IF NOT EXISTS delimp_mv_protein_agg AS
-      SELECT protein_group, MAX(gene) AS gene, COUNT(DISTINCT organism_name) AS n_species,
+      SELECT protein_group, MAX(gene) AS gene,
+             -- species, not spellings: one species arrives under several organism_name strings
+             COUNT(DISTINCT COALESCE(organism_taxon_id::text, 'name:' || organism_name)) AS n_species,
              SUM(n_runs) AS sum_runs, SUM(n_searches) AS sum_searches, MAX(max_pep) AS max_pep,
              MAX(mean_int) AS peak_mean_int, bool_or(contam) AS contam,
              (bool_or(contam) OR protein_group ~* '^(crap|cont[_-])') AS is_cont,
@@ -135,6 +147,10 @@ def main():
     # and app/db.py query() raises on a missing relation -- only im_rt_density_sample has a
     # fallback. Run it when the site can take a gap, not casually.
     rebuild = "--rebuild" in sys.argv
+    # --swap changes definitions WITHOUT the outage: every view is built beside the live one under
+    # a _new name (dependents reading the _new source), then all are exchanged in one transaction.
+    # Readers see the old views until the instant of the exchange.
+    swap = "--swap" in sys.argv
     con = psycopg2.connect(host="pgfarm.library.ucdavis.edu", port=5432,
         dbname="uc-davis-genome-center-proteomics-core/delimp",
         user=os.environ.get("DELIMP_PG_USER", "genome-proteomics-service-account"),
@@ -143,6 +159,11 @@ def main():
         options="-c statement_timeout=7200000")  # 2h — top_peptides/corpus_stats do COUNT(DISTINCT) over ~400M rows
     con.autocommit = True
     cur = con.cursor()
+    if swap:
+        _swap(cur, con)
+        _topup_peptide_counts(cur)
+        con.close()
+        return
     if rebuild:
         # Drop EVERYTHING FIRST, in REVERSE _MVS order, before creating anything.
         #
@@ -178,6 +199,57 @@ def main():
 
     _topup_peptide_counts(cur)
     con.close()
+
+
+def _swap_sql(mv: str) -> str:
+    """The CREATE text for `mv` with every managed view name and every index name suffixed _new."""
+    import re
+    sql = _CREATE[mv]
+    for other in sorted(_MVS, key=len, reverse=True):
+        sql = re.sub(rf"\b{other}\b(?!_new)", other + "_new", sql)
+    return re.sub(r"\b(idx_[a-z0-9_]+)\b", r"\1_new", sql)
+
+
+def _swap(cur, con):
+    import re
+    built = []
+    for mv in _MVS:
+        t = time.time()
+        cur.execute(f"DROP MATERIALIZED VIEW IF EXISTS {mv}_new CASCADE")   # leftover of a failed run
+    for mv in _MVS:
+        t = time.time()
+        cur.execute(_swap_sql(mv))
+        cur.execute(f"SELECT COUNT(*) FROM {mv}_new")
+        n = cur.fetchone()[0]
+        print(f"{mv}_new: built in {time.time()-t:.0f}s ({n} rows)", flush=True)
+        if n == 0:
+            sys.exit(f"{mv}_new is EMPTY -- nothing exchanged, the live views are untouched")
+        built.append(mv)
+    # who can read the live views, so the new ones are readable by the same roles
+    grants = {}
+    for mv in _MVS:
+        cur.execute("""SELECT DISTINCT r.rolname FROM pg_class c, aclexplode(c.relacl) a
+                         JOIN pg_roles r ON r.oid = a.grantee
+                        WHERE c.relname = %s AND a.privilege_type = 'SELECT'""", (mv,))
+        grants[mv] = [r[0] for r in cur.fetchall()]
+    idx = {mv: re.findall(r"\b(idx_[a-z0-9_]+)\b", _CREATE[mv]) for mv in _MVS}
+    con.autocommit = False
+    try:
+        for mv in reversed(_MVS):
+            cur.execute(f"DROP MATERIALIZED VIEW IF EXISTS {mv}")
+        for mv in _MVS:
+            cur.execute(f"ALTER MATERIALIZED VIEW {mv}_new RENAME TO {mv}")
+            for i in dict.fromkeys(idx[mv]):
+                cur.execute(f"ALTER INDEX {i}_new RENAME TO {i}")
+            for role in grants[mv]:
+                cur.execute(f'GRANT SELECT ON {mv} TO "{role}"')
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.autocommit = True
+    print(f"exchanged {len(built)} view(s) in one transaction", flush=True)
 
 
 def _topup_peptide_counts(cur, budget_s: int = 1800, batch: int = 250):

@@ -196,8 +196,8 @@ async function renderDashboard(){
     ${kpi('Searches','k_search','ingested search runs','#f472b6')}
   </div>
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-    ${kpi('Raw files','k_raw','runs in corpus','#fbbf24')}
-    ${kpi('Organisms','k_org','distinct taxa','#34d399',{text:'Browse species →',onclick:"var s=document.getElementById('speciesCard');if(s)s.scrollIntoView({behavior:'smooth'})"})}
+    ${kpi('Acquisitions','k_raw','distinct runs','#fbbf24')}
+    ${kpi('Organisms','k_org','distinct species','#34d399',{text:'Browse species →',onclick:"var s=document.getElementById('speciesCard');if(s)s.scrollIntoView({behavior:'smooth'})"})}
     ${kpi('Ion-mobility precursors','k_im','with 1/K0 (our differentiator)','#22d3ee')}
     ${kpi('Protein rows','k_protrows','per-search per-run','#c084fc')}
   </div>
@@ -220,7 +220,7 @@ async function renderDashboard(){
   <div class="glass card p-5 fade-in mb-6">
     <div class="flex items-center justify-between mb-1"><h3 class="font-bold text-white">🪰 Flyability × observed intensity</h3>
     <span class="text-[10px] text-slate-500">Koina PFly · one point per peptide · click a point</span></div>
-    <p class="text-[11px] text-slate-500 mb-3">Predicted <b>flyability</b> (how readily a peptide ionizes &amp; is detected — sequence-intrinsic) vs its <b>mean observed precursor intensity</b> across the corpus. Strong flyers should trend higher. Colored by most-likely PFly class (matches the breakdown below).</p>
+    <p class="text-[11px] text-slate-500 mb-3">Predicted <b>flyability</b> (how readily a peptide ionizes &amp; is detected — sequence-intrinsic) vs its <b>mean observed precursor intensity</b>, for the 8,000 most-observed scored peptides (not a random sample of the corpus, and intensities from different engines are on different scales). Colored by most-likely PFly class (matches the breakdown below).</p>
     <div class="h-80"><canvas id="c_fly"></canvas></div>
     <div id="flySummary" class="mt-4 pt-4 border-t border-white/10"></div>
   </div>
@@ -241,7 +241,7 @@ async function renderDashboard(){
     const c = d.counts;
     animateCount($('#k_prec'), c.precursors); animateCount($('#k_pep'), c.distinct_peptides);
     animateCount($('#k_prot'), c.distinct_protein_groups); animateCount($('#k_search'), c.searches);
-    animateCount($('#k_raw'), c.raw_files); animateCount($('#k_org'), c.organisms);
+    animateCount($('#k_raw'), c.acquisitions!=null?c.acquisitions:c.raw_files); animateCount($('#k_org'), c.organisms);
     animateCount($('#k_im'), c.im_bearing_precursors); animateCount($('#k_protrows'), c.proteins);
 
     loadCorpusFacts();
@@ -1004,7 +1004,7 @@ async function srTab(which){
     } else if(which==='species'){
       const d=await api(`/api/search/species?q=${encodeURIComponent(q)}`);
       if(!d.rows.length){ body.innerHTML=empty('No species match. Try a scientific name (e.g. "Canis") or a common name (e.g. "dog", "yeast", "bat").'); return; }
-      body.innerHTML = `<div class="text-xs text-slate-500 mb-3">${fmt(d.total)} matching species — click any to open its page</div>`+table(
+      body.innerHTML = `<div class="text-xs text-slate-500 mb-3">${fmt(d.total)}${d.truncated?'+':''} matching species — click any to open its page</div>`+table(
         ['Species','Common name','Group','Runs','Protein groups'],
         d.rows.map(r=>[`<span class="font-semibold text-accent-400">${esc(r.organism)}</span>`,r.common_name?esc(r.common_name):'—',r.taxon_group&&r.taxon_group!=='Other / unclassified'?esc(r.taxon_group):'—',fmt(r.n_runs),r.n_protein_groups!=null?fmt(r.n_protein_groups):'—']),
         d.rows.map(r=>`go('species','${(r.organism||'').replace(/'/g,"\\'")}')`));
@@ -1016,14 +1016,14 @@ async function srTab(which){
       if(!d.rows.length){ body.innerHTML=empty(d.hint||'No peptides match.'); return; }
       const ilNote = d.il_note ? `<div class="text-xs text-amber-300/90 bg-amber-400/10 border border-amber-400/20 rounded-lg px-3 py-2 mb-3">${esc(d.il_note)}</div>` : '';
       body.innerHTML = ilNote+`<div class="text-xs text-slate-500 mb-3">${fmt(d.total)} matching peptides</div>`+table(
-        ['Peptide','Precursors','Mod-forms','Charges','Runs','Searches','Best q','IM','Engines'],
-        d.rows.map(r=>[`<span class="font-mono text-white">${esc(r.stripped_seq)}</span>`,fmt(r.n_precursors),fmt(r.n_modforms),fmt(r.n_charges),fmt(r.n_runs),fmt(r.n_searches),sci(r.best_q_value),r.has_im?'<span class="text-teal">●</span>':'<span class="text-slate-600">—</span>',r.max_engines>1?`<span class="text-plum font-semibold">${r.max_engines}×</span>`:'1']),
+        ['Peptide','Observations','Mod-forms','Charges','Runs','Searches','Best q','IM'],
+        d.rows.map(r=>[`<span class="font-mono text-white">${esc(r.stripped_seq)}</span>`,fmt(r.n_precursors),fmt(r.n_modforms),fmt(r.n_charges),fmt(r.n_runs),fmt(r.n_searches),sci(r.best_q_value),r.has_im?'<span class="text-teal">●</span>':'<span class="text-slate-600">—</span>']),
         d.rows.map(r=>`go('peptide','${encodeURIComponent(r.stripped_seq)}')`));
     } else {
       const d=await api(`/api/search/proteins?q=${encodeURIComponent(q)}&limit=100`);
-      if(!d.rows.length){ body.innerHTML=empty('No proteins or genes match.'); return; }
-      body.innerHTML = `<div class="text-xs text-slate-500 mb-3">${fmt(d.total)} matching protein groups</div>`+table(
-        ['Protein group','Gene','Searches','Runs','Peptide detections','Precursors','Contaminant'],
+      if(!d.rows.length){ body.innerHTML=empty(d.hint||(d.degraded?'The search timed out before it finished, so this is not a “no match”. Try an exact accession or gene symbol.':'No proteins or genes match.')); return; }
+      body.innerHTML = `<div class="text-xs text-slate-500 mb-3">${d.degraded||d.total_is_floor?'at least ':''}${fmt(d.total)} matching protein groups</div>`+table(
+        ['Protein group','Gene','Searches','Runs','Peptide detections (summed over runs)','Precursor observations','Contaminant'],
         d.rows.map(r=>[`<span class="font-mono text-white">${esc(r.protein_group)}</span>`,geneCell(r.gene),fmt(r.n_searches),fmt(r.n_runs),fmt(r.sum_unique_peptides),fmt(r.sum_precursors),r.any_contaminant?'<span class="text-rose-400">yes</span>':'—']),
         d.rows.map(r=>`go('protein','${encodeURIComponent(r.protein_group)}')`));
     }
@@ -1041,11 +1041,11 @@ async function renderPeptide(seq){
         <h1 class="text-2xl font-extrabold text-white font-mono break-all">${esc(s.stripped_seq)}</h1>
         <button onclick="copy('${esc(s.stripped_seq)}')" class="text-xs px-2 py-1 rounded-lg glass text-slate-300 hover:text-white">Copy</button>
         <button onclick="shareLink()" title="Copy a shareable link to this peptide" class="text-xs px-2 py-1 rounded-lg glass text-slate-300 hover:text-white flex items-center gap-1"><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>Copy link</button>
-        ${s.max_engines>1?`<span class="px-2 py-1 rounded-lg text-xs bg-plum/20 text-plum font-semibold">${s.max_engines}-engine consensus</span>`:''}
+        ${s.max_engines>1?`<span class="px-2 py-1 rounded-lg text-xs bg-plum/20 text-plum font-semibold">seen by ${s.max_engines} engines</span>`:''}
         ${s.has_im?`<span class="px-2 py-1 rounded-lg text-xs bg-teal/20 text-teal">ion mobility</span>`:''}
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4 mt-5">
-        ${stat('Precursors',fmt(s.n_precursors))}${stat('Mod-forms',fmt(s.n_modforms))}${stat('Charges',fmt(s.n_charges))}
+        ${stat('Observations',fmt(s.n_precursors))}${stat('Mod-forms',fmt(s.n_modforms))}${stat('Charges',fmt(s.n_charges))}
         ${stat('Runs',fmt(s.n_runs))}${stat('Best q-value',sci(s.best_q_value))}${stat('Avg 1/K₀',fmtF(s.avg_im,3))}
       </div>
     </div>
@@ -1479,7 +1479,7 @@ async function loadFunFacts(seq){
         ${stat('Cross-engine', (b.n_engines||0)>1
           ? `<span class="text-plum">${b.n_engines}× engines</span><span class="block text-[10px] text-slate-500 font-normal">${(b.engine_names||[]).map(esc).join(', ')}</span>`
           : ((b.engine_names||[])[0] ? `1 engine<span class="block text-[10px] text-slate-500 font-normal">${esc(b.engine_names[0])}</span>` : '—'))}
-        ${stat('Peak abundance',intTxt)}</div>
+        ${stat('Highest reported intensity',intTxt)}</div>
       ${resBadges?`<div class="mb-3"><div class="text-[11px] uppercase tracking-wider text-slate-500 mb-1.5">Interesting residues</div><div class="flex flex-wrap gap-1.5">${resBadges}</div></div>`:''}
       ${chips?`<div><div class="text-[11px] uppercase tracking-wider text-slate-500 mb-1.5">Seen in these species <span class="text-slate-600">(by run count)</span></div><div class="flex flex-wrap gap-1.5">${chips}</div></div>`:''}
       <div class="text-[10px] text-slate-500 mt-3">Physico-chemical facts are computed from the sequence (monoisotopic residue masses, Kyte–Doolittle GRAVY). Observation counts, species, ion mobility & abundance are aggregated live over every precursor of this exact stripped sequence in FRAN.</div>`;
@@ -1571,7 +1571,7 @@ async function renderHighlights(section){
       setTimeout(()=>t.classList.remove('ring-2','ring-accent-400'),2200); } }
   api('/api/leaderboards?limit=25').then(d=>{
     $('#lb_pep').innerHTML=`<h3 class="font-bold text-white mb-3">🧬 Most common peptides</h3>`+lbTable(
-      ['Peptide','Runs','Obs'],(d.peptides||[]).map(r=>[`<span class="font-mono text-xs text-white break-all">${esc(r.stripped_seq)}</span>`,fmt(r.n_runs),fmt(r.n_obs)]),
+      ['Peptide','Runs','Observations'],(d.peptides||[]).map(r=>[`<span class="font-mono text-xs text-white break-all">${esc(r.stripped_seq)}</span>`,fmt(r.n_runs),fmt(r.n_obs)]),
       (d.peptides||[]).map(r=>`go('peptide','${encodeURIComponent(r.stripped_seq)}')`));
     const sg=[...new Set((d.proteins||[]).map(r=>r.gene).filter(Boolean))].slice(0,25);
     const surl='https://string-db.org/cgi/network?identifiers='+sg.map(encodeURIComponent).join('%0d');
@@ -1580,8 +1580,8 @@ async function renderHighlights(section){
       +`<div class="mt-2"></div>`+lbTable(
       ['Protein','Gene','Runs'],(d.proteins||[]).map(r=>[`<span class="font-mono text-xs text-white">${esc(r.protein_group)}</span>`,geneCell(r.gene),fmt(r.n_runs)]),
       (d.proteins||[]).map(r=>`go('protein','${encodeURIComponent(r.protein_group)}')`));
-    $('#lb_gene').innerHTML=`<h3 class="font-bold text-white mb-3">🧫 Most common genes</h3>`+lbTable(
-      ['Gene','Groups','Runs'],(d.genes||[]).map(r=>[`<span class="text-accent-400 hover:underline">${esc(r.gene)}</span>`,fmt(r.n_groups),fmt(r.n_runs)]),
+    $('#lb_gene').innerHTML=`<h3 class="font-bold text-white mb-1">🧫 Most common genes</h3><p class="text-[11px] text-slate-500 mb-2">Ranked by runs seen in. Keratins and trypsin lead because they are in nearly every sample as contaminants; they are tagged, not removed.</p>`+lbTable(
+      ['Gene','Groups','Runs'],(d.genes||[]).map(r=>[`<span class="text-accent-400 hover:underline">${esc(r.gene)}</span>${r.mostly_contaminant?' <span class="text-[10px] text-rose-300" title="most protein groups of this gene are contaminant entries (handling or reagent)">contaminant</span>':''}${r.in_contaminant_lists?' <span class="text-[10px] text-slate-500" title="often matched to a contaminant-list entry (for example bovine serum proteins); also real biology in many samples">also in contaminant lists</span>':''}${r.approximate?' <span class="text-[10px] text-slate-500">approx.</span>':''}`,fmt(r.n_groups),fmt(r.n_runs)]),
       (d.genes||[]).map(r=>`go('gene','${encodeURIComponent(r.gene)}')`));
   }).catch(e=>{ ['lb_pep','lb_prot','lb_gene'].forEach(id=>{const el=$('#'+id); if(el)el.innerHTML=empty(e.message);}); });
   api('/api/wordhunt').then(d=>{
@@ -1840,7 +1840,7 @@ function psFlyers(flyers, summary){
       <div><div class="text-[10px] uppercase tracking-wider text-emerald-300 mb-1">🚀 Strongest flyers</div>${best||empty('—')}</div>
       <div><div class="text-[10px] uppercase tracking-wider text-rose-300 mb-1">🪨 Weakest flyers</div>${worst||empty('—')}</div>
     </div>`:empty('Flyability not computed yet — appears once the corpus flyability table is populated.')}
-    ${cats.length?`<div class="mt-4"><div class="flex items-center justify-between mb-1"><div class="text-[10px] uppercase tracking-wider text-slate-500">Most-likely PFly class — whole corpus</div><span class="text-[10px] text-slate-500">${fmt(summary.total)} peptides</span></div>
+    ${cats.length?`<div class="mt-4"><div class="flex items-center justify-between mb-1"><div class="text-[10px] uppercase tracking-wider text-slate-500">Most-likely PFly class — all scored peptides</div><span class="text-[10px] text-slate-500">${fmt(summary.total)} peptides</span></div>
       <div class="flex h-6 rounded-md overflow-hidden mb-2">${seg}</div><div class="flex flex-wrap gap-y-1">${leg}</div></div>`:''}`;
 }
 
@@ -1961,12 +1961,9 @@ async function renderProteinsShowcase(){
     const maRows=ma.map(p=>[protCell(p,dispName(p)),`<span class="font-mono text-emerald-300">${sci(p.peak_mean_int)}</span>`,orgPill(p.top_organism)]);
     const mpRows=mp.map(p=>[protCell(p,dispName(p)),`<span class="font-bold text-accent-400">${fmt(p.max_pep)}</span>`,orgPill(p.top_organism)]);
     const superl=`<div class="grid md:grid-cols-2 gap-4 mb-5">
-      <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-1">💪 Most abundant</h3>
-        <p class="text-[11px] text-slate-500 mb-3">Highest peak mean intensity reached in any one species — the proteins that shout the loudest.</p>
-        ${ma.length?lbTable(['Protein','Peak mean intensity','Where'],maRows,ma.map(p=>`go('protein','${encodeURIComponent(p.protein_group)}')`)):empty('—')}</div>
-      <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-1">🧩 Most unique peptides</h3>
-        <p class="text-[11px] text-slate-500 mb-3">Most distinct peptides mapped to one protein group — the giants (titin, nebulin) and heavily-covered favorites.</p>
-        ${mp.length?lbTable(['Protein','Unique peptides','Where'],mpRows,mp.map(p=>`go('protein','${encodeURIComponent(p.protein_group)}')`)):empty('—')}</div></div>`;
+      <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-1">🧩 Most peptides in one run</h3>
+        <p class="text-[11px] text-slate-500 mb-3">The largest number of unique peptides reported for one protein group in a single run — the giants (titin, nebulin) and heavily-covered favorites.</p>
+        ${mp.length?lbTable(['Protein','Peptides in best run','Where'],mpRows,mp.map(p=>`go('protein','${encodeURIComponent(p.protein_group)}')`)):empty('—')}</div></div>`;
     $('#ps_body').innerHTML=hero+traveled+conserved+whimsy+funcCard+contamCard+superl;
     if(fb.length){ const ctx=$('#ps_func'); if(ctx){ if(charts.ps_func) charts.ps_func.destroy(); const cc=chartColors();
       charts.ps_func=new Chart(ctx,{type:'bar',data:{labels:fb.map(b=>b.label),datasets:[{data:fb.map(b=>b.n),backgroundColor:fb.map((_,i)=>PALETTE[i%PALETTE.length]),borderRadius:6}]},
@@ -2012,8 +2009,8 @@ async function renderSpeciesShowcase(){
     const pctCell=p=>p&&p.pct!=null?`<span class="font-bold text-teal">${p.pct}%</span> <span class="text-[10px] text-slate-500">${fmt(p.ref_genes)} genes</span>`:'<span class="text-slate-600">—</span>';
     const mpRows=mp.map(o=>[spName(o.organism),commonName(o.organism)?`<span class="text-slate-400">${esc(commonName(o.organism))}</span>`:'—',`<span class="font-bold text-emerald-300">${fmt(o.n_genes)}</span>${o.n_protein_groups!=null?` <span class="text-[10px] text-slate-500">${fmt(o.n_protein_groups)} groups</span>`:''}`,pctCell(o.pct_proteome)]);
     const deepest=`<div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">🧬 Deepest proteomes</h3>
-      <p class="text-[11px] text-slate-500 mb-3">Species with the most distinct <b>genes</b> identified — proteome depth. <b>% of genes</b> = genes with solid evidence ÷ the reference gene count where a gene reference is loaded (human), otherwise a rough estimate from distinct gene names ÷ the NCBI protein-coding count; both <b>added up over all runs of that species</b>, not one experiment. The raw protein-<i>group</i> count over-counts (one protein → many group strings across FASTAs).</p>
-      ${mp.length?lbTable(['Species','Common name','Distinct genes','% of genes'],mpRows,mp.map(o=>`go('species','${(o.organism||'').replace(/'/g,"\\'")}')`)):empty('No per-species protein counts yet — the matview is still being built.')}</div>`;
+      <p class="text-[11px] text-slate-500 mb-3">Species with the most distinct gene names reported. <b>% of genes</b> = genes with solid evidence ÷ the reference gene count where a gene reference is loaded (human), otherwise a rough estimate from distinct gene names ÷ the NCBI protein-coding count; both <b>added up over all runs of that species</b>, not one experiment. The raw protein-<i>group</i> count over-counts (one protein → many group strings across FASTAs).</p>
+      ${mp.length?lbTable(['Species','Common name','Gene names seen','% of genes'],mpRows,mp.map(o=>`go('species','${(o.organism||'').replace(/'/g,"\\'")}')`)):empty('No per-species protein counts yet — the matview is still being built.')}</div>`;
 
     // --- rarest / seen-once club ---
     const rare=s.rarest||[];
@@ -2033,7 +2030,7 @@ async function renderSpeciesShowcase(){
         ${spCm?`<div class="text-slate-400">${esc(spCm)}</div>`:''}
         <span class="text-[11px] px-2 py-0.5 rounded bg-white/5 text-slate-400">${esc(sp.taxon_group)} <span class="text-slate-600">(heuristic)</span></span></div>
       <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 mt-4">
-        ${stat('Distinct genes',sp.n_genes!=null?fmt(sp.n_genes):'—')}${sp.pct_proteome?stat('Gene coverage',covPct(sp.pct_proteome)):''}${stat('Protein groups',fmt(sp.n_protein_groups))}${stat('Runs',sp.n_runs!=null?fmt(sp.n_runs):'—')}${stat('Taxon ID',sp.organism_taxon_id?esc(sp.organism_taxon_id):'—')}</div>
+        ${stat('Gene names seen',sp.n_genes!=null?fmt(sp.n_genes):'—')}${sp.pct_proteome?stat('Gene coverage',covPct(sp.pct_proteome)):''}${stat('Protein groups',fmt(sp.n_protein_groups))}${stat('Runs',sp.n_runs!=null?fmt(sp.n_runs):'—')}${stat('Taxon ID',sp.organism_taxon_id?esc(sp.organism_taxon_id):'—')}</div>
       ${covLine(sp.pct_proteome,'')}
       <div class="mt-3 text-sm">${spName(sp.organism)} <span class="text-slate-500">— open its page →</span></div></div>`:'';
 
@@ -2058,8 +2055,8 @@ async function renderSpeciesShowcase(){
       o.n_protein_groups!=null?`<span class="text-slate-400">${fmt(o.n_protein_groups)}</span>`:'—',
       o.organism_taxon_id?`<span class="text-slate-500 text-xs">${esc(o.organism_taxon_id)}</span>`:'—'];});
     const allCard=`<div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">📋 All species (${fmt(allsp.length)})</h3>
-      <p class="text-[11px] text-slate-500 mb-3">Every identified organism in the corpus, sorted by run count — <b>click any row</b> to open its page. <b>Distinct genes</b> = proteome depth; <b>% of genes</b> = genes with solid evidence ÷ reference genes (human), otherwise a rough estimate from gene names ÷ NCBI protein-coding count, <b>added up over all runs</b>; <b>protein groups</b> = raw DIA-NN group strings (over-counts). Use the search box up top to jump to one by name (e.g. "dog", "yeast").</p>
-      ${allsp.length?lbTable(['Species','Common name','Group','Runs','Distinct genes','% of genes','Protein groups','Taxon ID'],allRows,allsp.map(o=>`go('species','${(o.organism||'').replace(/'/g,"\\'")}')`)):empty('No species yet.')}</div>`;
+      <p class="text-[11px] text-slate-500 mb-3">Every identified organism in the corpus, sorted by run count — <b>click any row</b> to open its page. <b>Gene names seen</b> = distinct gene symbols reported at least once (includes aliases and single hits, so it runs high); <b>% of genes</b> = genes with solid evidence ÷ reference genes (human), otherwise a rough estimate from gene names ÷ NCBI protein-coding count, <b>added up over all runs</b>; <b>protein groups</b> = raw DIA-NN group strings (over-counts). Use the search box up top to jump to one by name (e.g. "dog", "yeast").</p>
+      ${allsp.length?lbTable(['Species','Common name','Group','Runs','Gene names seen','% of genes','Protein groups','Taxon ID'],allRows,allsp.map(o=>`go('species','${(o.organism||'').replace(/'/g,"\\'")}')`)):empty('No species yet.')}</div>`;
 
     $('#sp_body').innerHTML=hero+sampled+deepest+rareCard+spotlight+breadth+allCard;
 
@@ -2092,7 +2089,7 @@ async function renderProtein(pg){
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-4 mt-5">
         ${stat('Searches',fmt(s.n_searches))}${stat('Runs',fmt(s.n_runs))}${stat(d.peptides_sequence_mapped?'Peptides (in sequence)':'Peptides (co-observed)',fmt(d.n_mapped_peptides!=null?d.n_mapped_peptides:d.peptides.length))}
-        ${stat('Precursors',fmt(s.sum_precursors))}${stat('Best PG q',sci(s.best_pg_q))}
+        ${stat('Precursor observations',fmt(s.sum_precursors))}${stat('Best PG q',sci(s.best_pg_q))}
       </div>
     </div>
     <div id="protcardbox" class="glass card p-5 fade-in mb-5"><div class="skeleton h-40 rounded-xl"></div></div>
@@ -2100,10 +2097,10 @@ async function renderProtein(pg){
     <div id="covbox" class="glass card p-5 fade-in mb-5"><div class="skeleton h-28 rounded-xl"></div></div>
     <div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">Observed peptides (${d.peptides.length})</h3>
     <p class="text-[11px] text-slate-500 mb-3">${d.peptides_sequence_mapped?'Only peptides that map onto this protein’s canonical UniProt sequence (I/L equated) — same set as the coverage map above.':(d.custom_construct?'🧪 Custom / recombinant construct (no public sequence) — these are the peptides co-observed in its runs; can’t be sequence-verified.':'⚠ Canonical sequence unavailable, so these are peptides co-observed in the same runs and may include co-eluting proteins.')}</p>
-    ${table(['Peptide','Pos','Precursors','Charges','Runs','Best q','IM'],
+    ${table(['Peptide','Pos','Observations','Charges','Runs','Best q','IM'],
       d.peptides.map(p=>[`<span class="font-mono text-accent-400 hover:underline">${esc(p.stripped_seq)}</span>`,p.start?`<span class="text-[11px] text-slate-500">${p.start}–${p.end}</span>`:'—',fmt(p.n_precursors),fmt(p.n_charges),fmt(p.n_runs),sci(p.best_q_value),p.has_im?'<span class="text-teal">●</span>':'—']),
       d.peptides.map(p=>`go('peptide','${encodeURIComponent(p.stripped_seq)}')`))}</div>
-    <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-3">Per search / run (${d.per_search.length})</h3>
+    <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-3">Per search / run <span class="text-xs font-normal text-slate-500">(${fmt(d.per_search.length)} rows shown${s.n_runs>d.per_search.length?`, of about ${fmt(s.n_runs)} runs`:''})</span></h3>
     ${table(['Search','Engine','Run','Gene','Unique pep','Precursors','Intensity','PG q'],
       d.per_search.map(r=>[`<span class="text-accent-400 cursor-pointer" onclick="event.stopPropagation();go('run','${r.search_id}')">${esc(r.search_name||'—')}</span>`,esc(r.search_engine||'—'),`<span class="font-mono text-[11px]">${esc((r.raw_path||'').split('/').pop())}</span>`,esc(r.gene||'—'),fmt(r.n_unique_peptides),fmt(r.n_precursors),sci(r.intensity),sci(r.pg_q_value)]))}</div>`;
     loadProtCard(pg); loadProtSummary(pg); loadCoverage(pg);
@@ -2120,12 +2117,12 @@ async function loadProtCard(pg){
     const nOrg=c.n_organisms||0; const species=(c.species||[]);
     const headline=nOrg>1
       ? `<div class="text-3xl font-extrabold text-accent-400 kpi-num">${fmt(nOrg)} species</div>
-         <div class="text-xs text-slate-400">detected across the corpus${nOrg>=5?' — broadly conserved':''}</div>`
+         <div class="text-xs text-slate-400">${c.species_capped?'or more, ':''}in runs annotated as these species</div>`
       : (nOrg===1
         ? `<div class="text-2xl font-extrabold text-white">1 species</div><div class="text-xs text-slate-400">${esc(species[0].organism||'')}${commonName(species[0].organism)?` (${esc(commonName(species[0].organism))})`:''}</div>`
-        : `<div class="text-lg font-semibold text-slate-300">Species not annotated</div>`);
+        : `<div class="text-lg font-semibold text-slate-300">${c.species_unavailable?'Species lookup timed out':'Species not annotated'}</div>`);
     let abund='';
-    if(c.abundance_percentile!=null){
+    if(false && c.abundance_percentile!=null){ /* hidden 2026-12-29: mixes engines whose intensity scales differ ~100-fold */
       const p=c.abundance_percentile, approx=c.abundance_sampled?'~':'';
       const hue=p>=80?'#34d399':(p>=40?'#facc15':'#fb7185');
       abund=`<div class="mt-1">
@@ -2142,7 +2139,7 @@ async function loadProtCard(pg){
     }).join(' ');
     const moreOrg=species.length>24?`<span class="text-[11px] text-slate-500">+${fmt(species.length-24)} more</span>`:'';
     const tr=c.top_run;
-    const topRun=tr?`<div class="mt-3 text-xs text-slate-400"><span class="text-slate-500">Peak abundance:</span>
+    const topRun=tr?`<div class="mt-3 text-xs text-slate-400"><span class="text-slate-500">Highest reported intensity:</span>
       ${tr.organism_name?`<span class="text-slate-200">${esc(tr.organism_name)}</span>${commonName(tr.organism_name)?` (${esc(commonName(tr.organism_name))})`:''} · `:''}
       <span class="font-mono text-[11px]">${esc((tr.raw_path||'').split('/').pop())}</span>
       ${tr.search_name?` · <span onclick="go('run','${esc(tr.search_id)}')" class="cursor-pointer text-accent-400 hover:underline">${esc(tr.search_name)}</span>`:''}
@@ -2241,7 +2238,7 @@ async function renderSpecies(name){
           ${cm?`<div class="text-slate-400">${esc(cm)}</div>`:''}
           <div id="spWiki" class="text-sm text-slate-300 mt-3 leading-relaxed">Loading fun facts…</div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
-            ${stat('Distinct genes',d.n_genes!=null?fmt(d.n_genes):'—')}${d.pct_proteome?stat('Gene coverage',covPct(d.pct_proteome)):''}${stat('Protein groups',fmt(d.n_protein_groups))}${stat('Runs',fmt(d.n_runs))}${stat('Searches',fmt(d.n_searches))}${stat('Contaminant flags',fmt(d.n_contaminants))}
+            ${stat('Gene names seen',d.n_genes!=null?fmt(d.n_genes):'—')}${d.pct_proteome?stat('Gene coverage',covPct(d.pct_proteome)):''}${stat('Protein groups',fmt(d.n_protein_groups))}${stat('Runs',fmt(d.n_runs))}${stat('Searches',fmt(d.n_searches))}${stat('Contaminant groups',fmt(d.n_contaminants))}
           </div>
           ${covLine(d.pct_proteome,' of this species')}
         </div>
@@ -2252,23 +2249,15 @@ async function renderSpecies(name){
       <div class="text-lg text-plum font-semibold">${esc(d.coolest_protein.name||d.coolest_protein.gene)}</div>
       <div class="text-sm text-slate-400">${esc(d.coolest_protein.why)}${d.coolest_protein.name?` · gene <b>${esc(d.coolest_protein.gene)}</b>`:''} · ${protLink(d.coolest_protein,'view protein →')}</div>
     </div>`:''}
-    <div class="grid md:grid-cols-2 gap-4 mb-5">
-      <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-1">💪 Most abundant protein</h3>
-        ${d.most_abundant?`<div class="text-base text-emerald-300 font-semibold">${esc(d.most_abundant.gene||d.most_abundant.protein_group)}</div>
-        <div class="text-xs text-slate-400">seen in ${fmt(d.most_abundant.n_runs)} runs · ${protLink(d.most_abundant,'view →')}</div>`:empty('—')}</div>
-      <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-1">🔍 Least abundant (still detected)</h3>
-        ${d.least_abundant?`<div class="text-base text-amber-300 font-semibold">${esc(d.least_abundant.gene||d.least_abundant.protein_group)}</div>
-        <div class="text-xs text-slate-400">${fmt(d.least_abundant.n_runs)} runs · ${protLink(d.least_abundant,'view →')}</div>`:empty('—')}</div>
-    </div>
     ${fb.length?`<div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">What kinds of proteins did we find?</h3>
-      <p class="text-[11px] text-slate-500 mb-3">Identified proteins grouped by function (heuristic, by gene family) — blood, liver, muscle, immune, …</p>
+      <p class="text-[11px] text-slate-500 mb-3">The ${fmt(d.n_sampled||0)} most-observed protein groups, sorted into rough classes by gene-name pattern (a heuristic; unclassified groups are left out) — blood, liver, muscle, immune, …</p>
       <div class="space-y-1.5">${fb.map((b,i)=>`<div class="flex items-center gap-2 text-xs">
         <span class="w-32 shrink-0 text-slate-300">${esc(b.label)}</span>
         <div class="flex-1 h-4 rounded bg-white/5 overflow-hidden"><div style="width:${Math.round(100*b.n/maxfb)}%;background:${COLF[i%COLF.length]}" class="h-full"></div></div>
         <span class="w-10 text-right tabular-nums text-slate-400">${fmt(b.n)}</span></div>`).join('')}</div></div>`:''}
     <div class="glass card p-5 fade-in"><h3 class="font-bold text-white mb-1">Most-seen proteins</h3>
       <p class="text-[11px] text-slate-500 mb-3">Detected in the most runs for this species — click through to the protein page.</p>
-      ${table(['Gene','Protein group','Runs','Searches','Precursors','Peptides'],
+      ${table(['Gene','Protein group','Runs','Searches','Precursor observations','Peptides (best run)'],
         (d.top_seen||[]).map(p=>[esc(p.gene||'—'),`<span class="font-mono text-accent-400 hover:underline">${esc(p.protein_group)}</span>`,fmt(p.n_runs),fmt(p.n_searches),fmt(p.sum_prec),fmt(p.max_pep)]),
         (d.top_seen||[]).map(p=>`go('protein','${encodeURIComponent(p.protein_group)}')`))}</div>`;
     loadSpeciesWiki(name, cm);
@@ -2313,7 +2302,7 @@ async function renderGene(gene){
     <div id="genesumbox" class="glass card p-5 fade-in mb-5"><div class="skeleton h-24 rounded-xl"></div></div>
     <div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-1">Proteins for this gene (${d.proteins.length})</h3>
     <p class="text-[11px] text-slate-500 mb-3">Every protein group in the corpus annotated with ${esc(d.gene)} — click through to the protein page.</p>
-    ${table(['Protein group','Searches','Runs','Precursors','Distinct peptides','Contaminant'],
+    ${table(['Protein group','Searches','Runs','Precursor observations','Distinct peptides','Contaminant'],
       d.proteins.map(p=>[`<span class="font-mono text-accent-400 hover:underline">${esc(p.protein_group)}</span>`,fmt(p.n_searches),fmt(p.n_runs),fmt(p.sum_precursors),(p.n_peptides!=null?fmt(p.n_peptides):'—'),p.any_contaminant?'<span class="text-rose-400">yes</span>':'—']),
       d.proteins.map(p=>`go('protein','${encodeURIComponent(p.protein_group)}')`))}</div>
     ${(d.organisms&&d.organisms.length)?`<div class="glass card p-5 fade-in mb-5"><h3 class="font-bold text-white mb-3">Where it's seen</h3>
@@ -2583,8 +2572,8 @@ async function renderLab(pi){
     const statsCard = rows.length ? `<div class="glass card p-4 mb-4">
         <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs mb-3">
           ${kpi('Searches', fmt(d.n_searches||rows.length))}
-          ${kpi('Proteins (Σ)', fmt(st.total_proteins||0))}
-          ${kpi('Precursors (Σ)', fmt(st.total_precursors||0))}
+          ${kpi('Protein rows, all searches', fmt(st.total_proteins||0))}
+          ${kpi('Precursor rows, all searches', fmt(st.total_precursors||0))}
           ${st.first_submission?kpi('Active', `${esc(st.first_submission)} → ${esc(st.last_submission)}`):''}
         </div>
         ${(st.organisms&&st.organisms.length)?`<div class="text-[11px] text-slate-500 mb-1">Organisms studied</div><div class="flex flex-wrap gap-1.5 mb-3">${st.organisms.map(o=>`<span class="px-2 py-0.5 rounded text-xs bg-white/5 text-accent-400 italic">${esc(o)}</span>`).join('')}</div>`:''}
@@ -2832,7 +2821,7 @@ async function loadTissueMap(name){
   <div class="glass card p-5 fade-in mb-5 border border-cyan-500/20" id="tissueCard">
     <div class="flex items-start justify-between gap-3 flex-wrap mb-1">
       <h3 class="font-bold text-white">🧭 Tissue map <span class="text-[10px] font-normal text-amber-300 align-middle ml-1 px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/30">INFERRED — not curated</span></h3>
-      <div class="text-[11px] text-slate-500">${fmt(d.n_labelled)} of ${fmt(d.n_scored)} human acquisitions labelled</div>
+      <div class="text-[11px] text-slate-500">${fmt(d.n_labelled)} of ${fmt(d.n_scored)} scored acquisitions labelled</div>
     </div>
     <p class="text-[11px] text-slate-500 mb-3 leading-relaxed">
       FRAN records no curated tissue — the ontology columns are empty corpus-wide. These calls are inferred
@@ -2980,7 +2969,7 @@ async function loadXicPanel(rb){
       <p class="text-xs text-slate-500 mt-1 mb-4">A peak alone means little. What makes a peptide believable is the intact precursor and its
       fragments rising and falling <em>together</em> at the same retention time — two independent measurements agreeing.</p>
 
-      ${sh.length?`<h3 class="text-sm font-semibold text-emerald-300 mb-2">Found by all ${n} engines <span class="text-slate-500 font-normal text-xs">— every engine reported these</span></h3>
+      ${sh.length?`<h3 class="text-sm font-semibold text-emerald-300 mb-2">Found by all ${n} engines <span class="text-slate-500 font-normal text-xs">— every engine reported these · examples drawn from the 400 strongest traces, matched on sequence and charge</span></h3>
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 mb-5">${sh.map(x=>xicCard(x,'border-emerald-400/25')).join('')}</div>`:''}
 
       ${un.length?`<h3 class="text-sm font-semibold text-amber-300 mb-2">Claimed by one engine <span class="text-slate-500 font-normal text-xs">— only the finder wrote a trace</span></h3>
@@ -3191,7 +3180,7 @@ function eAllPanel(a, rb){
         <h3 class="text-sm font-semibold text-white mb-2">Headline</h3>
         <div class="rounded-lg bg-white/5 p-3 mb-3">
           <div class="text-2xl font-mono text-emerald-300">${fmt(p.core)} <span class="text-sm text-slate-400">(${corePct}%)</span></div>
-          <div class="text-xs text-slate-400">found by <b>all ${a.n_engines}</b> — the identifications no engine choice would change</div>
+          <div class="text-xs text-slate-400">found by <b>all ${a.n_engines}</b> — the identifications these engines agree on</div>
         </div>
         <div class="rounded-lg bg-white/5 p-3 mb-3">
           <div class="text-2xl font-mono text-amber-300">${fmt(p.by_k['1']||0)} <span class="text-sm text-slate-400">(${onePct}%)</span></div>
@@ -3214,7 +3203,7 @@ function eAllPanel(a, rb){
         <div class="overflow-x-auto mb-2"><table class="w-full text-xs">
           <thead><tr class="text-[10px] uppercase tracking-wider text-slate-500 border-b border-white/10">
             <th class="text-left pb-1">agreed by</th><th class="text-right pb-1 px-2">precursors</th>
-            <th class="text-right pb-1 px-2">median log₁₀ intensity</th><th class="text-right pb-1 pl-2">median q-value</th>
+            <th class="text-right pb-1 px-2" title="log₁₀ of intensity ÷ that engine's own median, because engines report on different scales">median log₁₀ intensity vs engine median</th><th class="text-right pb-1 pl-2">median q-value</th>
           </tr></thead><tbody>${a.consensus_quality.map(c=>{
             const top = c.n_engines===a.n_engines, one = c.n_engines===1;
             return `<tr class="border-b border-white/5">
@@ -3226,10 +3215,12 @@ function eAllPanel(a, rb){
         ${(()=>{const cs=a.consensus_quality, hi=cs.find(c=>c.n_engines===a.n_engines), lo=cs.find(c=>c.n_engines===1);
           if(!hi||!lo||hi.median_log10_intensity==null||lo.median_log10_intensity==null) return '';
           const fold=Math.pow(10, hi.median_log10_intensity-lo.median_log10_intensity);
+          if(fold<1) return `<div class="rounded-lg border border-white/10 bg-white/5 p-3 text-[11px] text-slate-300 mb-5">Precursors only <b>one</b> engine reported are not weaker than those all ${a.n_engines} agree on, each measured against its own engine's median.</div>`;
           return `<div class="rounded-lg border border-white/10 bg-white/5 p-3 text-[11px] text-slate-300 mb-5">
             Precursors only <b>one</b> engine reported are <b class="text-amber-300">${fold>=10?fmtF(fold,0):fmtF(fold,1)}×</b> weaker
-            in median intensity than those <b>all ${a.n_engines}</b> agree on${hi.median_q!=null&&lo.median_q!=null?`, and ${fmtF(lo.median_q/hi.median_q,0)}× less confident by q-value`:''}.
-            ${fold>5?'That is the signature of engines reaching into the noise floor, not of one engine simply finding more.':'The unique identifications look comparable in strength to the shared ones.'}</div>`;})()}`:''}
+            in median intensity than those <b>all ${a.n_engines}</b> agree on, each measured against its own engine's median.
+            ${fold>5?'That points to engines reaching toward the noise floor more than to one engine simply finding more.':'The unique identifications look comparable in strength to the shared ones.'}
+            Q-values are shown but not compared: each engine computes them differently.</div>`;})()}`:''}
         <h3 class="text-sm font-semibold text-white mb-1">Agreement at every unit</h3>
         <p class="text-[11px] text-slate-500 mb-3">A protein count is a peptide count passed through an inference rule.
         Watch the green shrink as the unit changes — that movement <em>is</em> the inference, not the data.</p>
@@ -3296,7 +3287,7 @@ async function renderEngines(){
   view.innerHTML=`<div class="skeleton h-64 rounded-xl"></div>`;
   try{
     const [runs, species] = await Promise.all([api('/api/engines/runs?limit=300'), api('/api/engines/species')]);
-    const R = runs.rows||[], S = species.rows||[];
+    const R = runs.rows||[], S = species.rows||[], T = runs.totals||{};
     if(!R.length){ view.innerHTML = crumb([['Dashboard','dashboard'],['Engine comparison',null]]) + empty('No acquisition has been searched by more than one engine yet.'); return; }
     const badge = e => `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white/10 text-slate-200">${esc(e)}</span>`;
     view.innerHTML = `
@@ -3304,14 +3295,15 @@ async function renderEngines(){
     <div class="glass card p-6 mb-5 fade-in">
       <h1 class="text-2xl font-extrabold text-white">Cross-engine comparison</h1>
       <p class="text-slate-300 mt-2 max-w-3xl">Acquisitions searched by more than one engine. Because the raw file is identical, sample,
-      instrument and gradient are held constant — the differences below are the software, and nothing else.</p>
+      instrument and gradient are held constant. The searches can still differ in protein database, spectral library, settings and how many runs were searched together,
+      so a difference here is not always the engine.</p>
       <p class="text-slate-500 text-sm mt-2 max-w-3xl">A protein count is a peptide count passed through an inference rule, so the honest
       comparison is at the peptide level. Every view here shows both, and flags the four traps that make engines look more different than they are.</p>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
-        ${stat('Multi-engine runs', fmt(R.length))}
-        ${stat('Max engines on one run', fmt(Math.max(...R.map(r=>r.n_engines))))}
-        ${stat('Organisms', fmt(S.length))}
-        ${stat('Engines in corpus', fmt(new Set(R.flatMap(r=>r.engines)).size))}
+        ${stat('Multi-engine runs', T.n_runs!=null?fmt(T.n_runs):'—')}
+        ${stat('Max engines on one run', T.max_engines!=null?fmt(T.max_engines):'—')}
+        ${stat('Organisms', T.n_organisms!=null?fmt(T.n_organisms):'—')}
+        ${stat('Engines with a shared run', T.n_engines!=null?fmt(T.n_engines):'—')}
       </div>
     </div>
 
@@ -3328,14 +3320,15 @@ async function renderEngines(){
     <div class="glass card p-5">
       <div class="flex items-center gap-3 mb-3 flex-wrap">
         <h2 class="font-bold text-white">Acquisitions</h2>
+        ${T.n_runs>R.length?`<span class="text-xs text-slate-500">showing the ${fmt(R.length)} with the most engines, of ${fmt(T.n_runs)}</span>`:''}
         <input id="eFilter" oninput="eFilterRuns()" placeholder="filter by run or organism…"
           class="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm flex-1 min-w-[220px]">
       </div>
-      <div id="eRuns">${table(['Run','Engines','Organism','Instrument','Precursors'],
+      <div id="eRuns">${table(['Run','Engines','Organism','Instrument','Precursors (largest search)'],
         R.map(r=>[`<span class="font-mono text-xs">${esc(r.raw_basename)}</span>`,
                   r.engines.map(badge).join(' '),
                   `<span class="italic">${esc(r.organism||'—')}</span>`,
-                  esc(r.instrument||r.platform||'—'), fmt(r.sum_precursors)]),
+                  esc(r.instrument||r.platform||'—'), fmt(r.max_precursors)]),
         R.map(r=>`go('enginerun','${encodeURIComponent(r.raw_basename)}')`))}</div>
     </div>`;
     window.__eRows = R;
@@ -3346,9 +3339,9 @@ function eFilterRuns(){
   const q=($('#eFilter').value||'').toLowerCase(), R=window.__eRows||[];
   const f=R.filter(r=>!q || r.raw_basename.toLowerCase().includes(q) || (r.organism||'').toLowerCase().includes(q));
   const badge = e => `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white/10 text-slate-200">${esc(e)}</span>`;
-  $('#eRuns').innerHTML = f.length? table(['Run','Engines','Organism','Instrument','Precursors'],
+  $('#eRuns').innerHTML = f.length? table(['Run','Engines','Organism','Instrument','Precursors (largest search)'],
     f.map(r=>[`<span class="font-mono text-xs">${esc(r.raw_basename)}</span>`, r.engines.map(badge).join(' '),
-              `<span class="italic">${esc(r.organism||'—')}</span>`, esc(r.instrument||r.platform||'—'), fmt(r.sum_precursors)]),
+              `<span class="italic">${esc(r.organism||'—')}</span>`, esc(r.instrument||r.platform||'—'), fmt(r.max_precursors)]),
     f.map(r=>`go('enginerun','${encodeURIComponent(r.raw_basename)}')`)) : empty('No run matches that filter.');
 }
 
@@ -3384,7 +3377,7 @@ async function renderEngineRun(rb){
     ${crumb([['Dashboard','dashboard'],['Engine comparison','engines'],[rb,null]])}
     <div class="glass card p-6 mb-5 fade-in">
       <h1 class="text-xl font-extrabold text-white font-mono break-all">${esc(rb)}</h1>
-      <div class="text-slate-400 text-sm mt-1">One acquisition · sample, instrument and gradient identical · only the software differs</div>
+      <div class="text-slate-400 text-sm mt-1">One acquisition · sample, instrument and gradient identical · the searches may differ in database, library and settings as well as engine</div>
     </div>
 
     ${eAllPanel(allEng, rb)}
@@ -3438,7 +3431,7 @@ async function renderEngineRun(rb){
           ${stat('r² (log₁₀ intensity)', q.r2!=null?fmtF(q.r2,3):'—')}
           ${stat('Shared precursors', fmt(q.n))}
           ${stat('Median scale offset', `<span class="${fold&&(fold>2||fold<0.5)?'text-amber-300':'text-emerald-300'}">${foldTxt}</span>`)}
-          ${stat('Same molecule?', '<span class="text-emerald-300">yes</span>')}
+          ${stat('Matched on', '<span class="text-slate-200 text-sm">sequence + charge</span>')}
         </div>
         ${(fold&&(fold>2||fold<0.5))?`<div class="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-200">
           <b>Do not compare these intensities directly.</b> ${esc(la)} reports ~${foldTxt} ${esc(lb)} for the same precursors.
@@ -3458,9 +3451,11 @@ async function renderEngineRun(rb){
       same intensity and confidence as the shared ones, they are simply found. If they cluster near the noise floor, the engine is reaching deeper —
       which is a legitimate choice, but not the same claim.</p>
       ${table(['Population','Precursors','Median log₁₀ intensity','Median q-value'],
-        [['<span class="text-emerald-300">Found by both</span>', profN('shared'), prof('shared'), profQ('shared')],
+        [[`<span class="text-emerald-300">Found by both</span> <span class="text-slate-500">(${esc(la)}'s values)</span>`, profN('shared'), prof('shared'), profQ('shared')],
          [`<span class="text-cyan-300">Only ${esc(la)}</span>`, profN('only_a'), prof('only_a'), profQ('only_a')],
+         [`<span class="text-emerald-300">Found by both</span> <span class="text-slate-500">(${esc(lb)}'s values)</span>`, profN('shared_b'), prof('shared_b'), profQ('shared_b')],
          [`<span class="text-amber-300">Only ${esc(lb)}</span>`, profN('only_b'), prof('only_b'), profQ('only_b')]])}
+      <p class="text-[11px] text-slate-500 mt-2">Compare each engine's unique set only with the shared set in that engine's own values: the two engines report intensity and q-value on different scales.</p>
     </div>
 
     <div class="grid lg:grid-cols-2 gap-5 mb-5">
@@ -3472,7 +3467,7 @@ async function renderEngineRun(rb){
           [['by group string <span class="text-slate-500">(naïve)</span>', fmt(pr.by_group_string_min1.both), fmt(pr.by_group_string_min1.only_a), fmt(pr.by_group_string_min1.only_b), fmtF(pr.by_group_string_min1.jaccard,3)],
            ['<b>by accession</b>', fmt(pr.by_accession_min1.both), fmt(pr.by_accession_min1.only_a)+' '+drop(pr.by_group_string_min1.only_a,pr.by_accession_min1.only_a), fmt(pr.by_accession_min1.only_b)+' '+drop(pr.by_group_string_min1.only_b,pr.by_accession_min1.only_b), fmtF(pr.by_accession_min1.jaccard,3)],
            ['by accession, ≥2 peptides', fmt(pr.by_accession_min2.both), fmt(pr.by_accession_min2.only_a), fmt(pr.by_accession_min2.only_b), fmtF(pr.by_accession_min2.jaccard,3)]])}
-        <p class="text-xs text-slate-500 mt-2">The drop from the first row to the second is uniqueness that was never real — it was naming.</p>
+        <p class="text-xs text-slate-500 mt-2">Any drop from the first row to the second is uniqueness that came from how groups are named, not from what was found.</p>
       </div>
 
       <div class="glass card p-5">

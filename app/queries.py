@@ -75,6 +75,40 @@ _ORG_LABEL = (
     r"MIN(regexp_replace(organism_name, "
     r"'\s*\(.*$|\s+subsp\..*$|\s+serotype\s.*$|\s+serovar\s.*$|\s+str\.\s.*$', ''))"
 )
+_ORG_STRIP_RE = r"'\s*\(.*$|\s+subsp\..*$|\s+serotype\s.*$|\s+serovar\s.*$|\s+str\.\s.*$'"
+
+# A RUN is one acquisition, identified by its file name. raw_files and delimp_sample_metadata are
+# keyed by raw_path, and the same acquisition is stored under more than one path (copies on two
+# drives, re-ingests): on 2026-12-29 there were 45,402 path rows for 19,011 file names, and
+# COUNT(*) reported 20,738 human "runs" where there were 8,629. Every run count joins raw_files as
+# rf and uses this. The engine-comparison pages already key runs the same way.
+_N_RUNS_SQL = "COUNT(DISTINCT rf.raw_basename)"
+
+
+def _org_names(name: str) -> list[str]:
+    """Every stored spelling of the species `name` belongs to: the name itself, any name sharing
+    its taxon id, and any name that reads as `name` once strain detail is stripped. Species lists
+    show the stripped label, so a lookup by exact name alone found nothing for some species and
+    only one spelling's data for others."""
+    def _p() -> list[str]:
+        try:
+            rows = query(
+                f"""SELECT DISTINCT organism_name FROM delimp_sample_metadata
+                     WHERE organism_name = %s
+                        OR regexp_replace(organism_name, {_ORG_STRIP_RE}, '') = %s
+                        OR organism_taxon_id IN (
+                             SELECT organism_taxon_id FROM delimp_sample_metadata
+                              WHERE organism_taxon_id IS NOT NULL
+                                AND (organism_name = %s
+                                     OR regexp_replace(organism_name, {_ORG_STRIP_RE}, '') = %s))""",
+                (name, name, name, name), tables=["delimp_sample_metadata"])
+            names = sorted({r["organism_name"] for r in rows if r.get("organism_name")})
+        except Exception:  # noqa: BLE001
+            names = []
+        return names or [name]
+    return SLOW_CACHE.get_or_set(f"org_names_{name}", _p)
+
+
 # Complement: a run whose organism is NOT identified (NULL/empty/sentinel) — counted as
 # "pending species ID", never shown as a species.
 _UNIDENTIFIED_ORG_PRED = (
@@ -201,7 +235,7 @@ def _reference_taxa() -> set[int]:
     return SLOW_CACHE.get_or_set("gene_reference_taxa", _p)
 
 
-def _measured_gene_coverage(name: str, taxon_id, n_observed_symbols=None):
+def _measured_gene_coverage(name: str, taxon_id, n_observed_symbols=None, names=None):
     """Coverage of the species' protein-coding genes, each observed symbol resolved through the
     gene reference. A gene is covered when some protein group names only that gene and was seen
     with min_peptides or more peptides in min_searches or more searches. None when the species
@@ -220,7 +254,7 @@ def _measured_gene_coverage(name: str, taxon_id, n_observed_symbols=None):
                             (array_length(string_to_array(gene, ';'), 1) = 1
                              AND max_pep >= %s AND n_searches >= %s) AS strong
                      FROM delimp_mv_species_proteins, unnest(string_to_array(gene, ';')) g
-                     WHERE organism_name = %s AND gene IS NOT NULL AND btrim(g) <> ''),
+                     WHERE organism_name = ANY(%s) AND gene IS NOT NULL AND btrim(g) <> ''),
                    j AS (
                      SELECT r.approved_symbol AS a, bool_or(obs.strong) AS strong
                      FROM obs JOIN delimp_gene_reference r
@@ -230,7 +264,8 @@ def _measured_gene_coverage(name: str, taxon_id, n_observed_symbols=None):
                           (SELECT COUNT(DISTINCT approved_symbol) FROM delimp_gene_reference
                             WHERE taxon_id = %s) AS n_reference
                    FROM j""",
-                (COVERAGE_EVIDENCE["min_peptides"], COVERAGE_EVIDENCE["min_searches"], name, tid, tid),
+                (COVERAGE_EVIDENCE["min_peptides"], COVERAGE_EVIDENCE["min_searches"],
+                 list(names or [name]), tid, tid),
                 tables=["delimp_mv_species_proteins", "delimp_gene_reference"],
                 fetch="one", timeout_ms=30000)
         except Exception:  # noqa: BLE001
@@ -242,11 +277,11 @@ def _measured_gene_coverage(name: str, taxon_id, n_observed_symbols=None):
     return SLOW_CACHE.get_or_set(f"gene_coverage_{name}_{tid}", _p)
 
 
-def _species_coverage(name, n_genes, taxon_id, ref=None):
+def _species_coverage(name, n_genes, taxon_id, ref=None, names=None):
     """Measured coverage where a gene reference exists, else the estimate. One rule for the
     species page, the spotlight card and both tables, so they cannot disagree."""
     est = _pct_proteome(n_genes, taxon_id, ref)
-    m = _measured_gene_coverage(name, taxon_id, n_genes)
+    m = _measured_gene_coverage(name, taxon_id, n_genes, names)
     if not m:
         return est
     m["reviewed"] = (est or {}).get("reviewed")
@@ -277,15 +312,22 @@ def overview_counts() -> dict[str, Any]:
         raw_files = _exact_or_none("SELECT COUNT(*) FROM raw_files", "raw_files")
         # Count by organism NAME, not taxon_id — many species (e.g. Oncorhynchus, Aspergillus)
         # have a name but no taxon mapping, so counting taxon_id under-reports (showed "3").
+        # Species, not spellings: grouped by taxon like the species chart, and only runs a search
+        # references. Counting names gave 141 for 136 taxa.
         organisms = _exact_or_none(
-            f"SELECT COUNT(DISTINCT organism_name) FROM delimp_sample_metadata WHERE {_REAL_ORG_PRED}",
+            f"SELECT COUNT(DISTINCT {_ORG_GROUP}) FROM delimp_sample_metadata m WHERE {_REAL_ORG_PRED} "
+            "AND EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)",
             "delimp_sample_metadata",
         )
+        acquisitions = _exact_or_none(
+            "SELECT COUNT(DISTINCT raw_basename) FROM raw_files "
+            "WHERE raw_basename IS NOT NULL AND raw_basename <> ''", "raw_files")
         # Runs whose organism isn't identified yet (NULL/empty/sentinel) — shown as a caption
         # under the species chart, not as a bogus "Unknown" species slice. Only count runs an
         # actual search references (mirror species_distribution's orphan exclusion).
         unidentified_runs = _exact_or_none(
-            f"SELECT COUNT(*) FROM delimp_sample_metadata m WHERE {_UNIDENTIFIED_ORG_PRED} "
+            f"SELECT {_N_RUNS_SQL} FROM delimp_sample_metadata m "
+            f"JOIN raw_files rf ON rf.raw_path = m.raw_path WHERE {_UNIDENTIFIED_ORG_PRED} "
             "AND EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)",
             "delimp_sample_metadata",
         )
@@ -311,6 +353,7 @@ def overview_counts() -> dict[str, Any]:
         return {
             "searches": searches,
             "raw_files": raw_files,
+            "acquisitions": acquisitions,
             "organisms": organisms,
             "unidentified_runs": unidentified_runs,
             "proteins": _exact("total_proteins", lambda: estimate_rows("delimp_proteins")),
@@ -346,15 +389,16 @@ def species_distribution(limit: int = 15) -> list[dict[str, Any]]:
             f"""
             SELECT {_ORG_LABEL} AS organism,
                    MAX(organism_taxon_id) AS organism_taxon_id,
-                   COUNT(*) AS n_runs
+                   {_N_RUNS_SQL} AS n_runs
             FROM delimp_sample_metadata m
+            JOIN raw_files rf ON rf.raw_path = m.raw_path
             WHERE EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)
               AND {_REAL_ORG_PRED}
             GROUP BY {_ORG_GROUP}
             ORDER BY n_runs DESC
             LIMIT {int(limit)}
             """,
-            tables=["delimp_sample_metadata", "search_raw_files"],
+            tables=["delimp_sample_metadata", "search_raw_files", "raw_files"],
         )
         return rows
 
@@ -413,8 +457,9 @@ def search_species(q: str, limit: int = 60) -> dict[str, Any]:
     rows = query(
         f"""
         SELECT {_ORG_LABEL} AS organism, MAX(organism_taxon_id) AS organism_taxon_id,
-               COUNT(*) AS n_runs
+               {_N_RUNS_SQL} AS n_runs
         FROM delimp_sample_metadata m
+        JOIN raw_files rf ON rf.raw_path = m.raw_path
         WHERE EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)
           AND {_REAL_ORG_PRED}
           AND (organism_name ILIKE %s{extra})
@@ -422,9 +467,11 @@ def search_species(q: str, limit: int = 60) -> dict[str, Any]:
         ORDER BY n_runs DESC
         LIMIT %s
         """,
-        (*params, lim),
-        tables=["delimp_sample_metadata", "search_raw_files"],
+        (*params, lim + 1),
+        tables=["delimp_sample_metadata", "search_raw_files", "raw_files"],
     )
+    truncated = len(rows) > lim      # one extra row asked for, so "60" is never shown as a total
+    rows = rows[:lim]
     # attach protein-group counts from the indexed matview
     if rows:
         names = [r["organism"] for r in rows]
@@ -441,7 +488,7 @@ def search_species(q: str, limit: int = 60) -> dict[str, Any]:
             r["n_protein_groups"] = pmap.get(r["organism"])
             r["common_name"] = _COMMON_NAMES.get(r["organism"])
             r["taxon_group"] = _taxon_group(r["organism"])
-    return {"rows": rows, "total": len(rows)}
+    return {"rows": rows, "total": len(rows), "truncated": truncated}
 
 
 # Functional buckets by gene symbol (heuristic, first match wins). Lets the species page show a
@@ -513,12 +560,18 @@ def species_detail(name: str) -> dict[str, Any]:
         # Read the PRECOMPUTED per-species protein matview (refreshed offline by
         # refresh_leaderboards). A live GROUP BY over delimp_proteins for a big species could
         # exceed the 30s live timeout -> exception -> a cached empty result -> a 30-min 404.
+        names = _org_names(name)
         try:
+            # Re-aggregated over every spelling of the species. Runs of different spellings are
+            # different runs, so n_runs adds; n_searches is the largest single spelling's.
             rows = query(
-                """SELECT protein_group, gene, n_runs, n_searches, sum_prec, max_pep, mean_int, contam
-                   FROM delimp_mv_species_proteins WHERE organism_name = %s
-                   ORDER BY sum_prec DESC NULLS LAST LIMIT 25000""",
-                (name,), tables=["delimp_mv_species_proteins"])
+                """SELECT protein_group, MAX(gene) AS gene, SUM(n_runs) AS n_runs,
+                          MAX(n_searches) AS n_searches, SUM(sum_prec) AS sum_prec,
+                          MAX(max_pep) AS max_pep, AVG(mean_int) AS mean_int, bool_or(contam) AS contam
+                   FROM delimp_mv_species_proteins WHERE organism_name = ANY(%s)
+                   GROUP BY protein_group
+                   ORDER BY SUM(sum_prec) DESC NULLS LAST LIMIT 25000""",
+                (names,), tables=["delimp_mv_species_proteins"])
         except Exception:  # noqa: BLE001
             rows = []
         # FALLBACK: a species ingested AFTER the matview's last refresh is on the dashboard but
@@ -533,16 +586,30 @@ def species_detail(name: str) -> dict[str, Any]:
                               SUM(p.n_precursors) AS sum_prec, MAX(p.n_unique_peptides) AS max_pep,
                               AVG(NULLIF(p.intensity,0)) AS mean_int, bool_or(p.is_contaminant) AS contam
                        FROM delimp_proteins p JOIN delimp_sample_metadata m ON m.raw_path = p.raw_path
-                       WHERE m.organism_name = %s AND p.protein_group IS NOT NULL AND p.protein_group <> ''
+                       WHERE m.organism_name = ANY(%s) AND p.protein_group IS NOT NULL AND p.protein_group <> ''
                        GROUP BY p.protein_group
                        ORDER BY SUM(p.n_precursors) DESC NULLS LAST LIMIT 25000""",
-                    (name,), tables=["delimp_proteins", "delimp_sample_metadata"], timeout_ms=20000)
+                    (names,), tables=["delimp_proteins", "delimp_sample_metadata"], timeout_ms=20000)
             except Exception:  # noqa: BLE001
                 rows = []
         if not rows:
             return {"organism": name, "n_proteins": 0}
-        n_runs = max((r["n_runs"] or 0 for r in rows), default=0)
-        n_searches = max((r["n_searches"] or 0 for r in rows), default=0)
+        # Runs and searches of the SPECIES, counted directly. These used to be the maxima over
+        # protein groups (the run count of the single most-seen group): 17,513 for human on the
+        # same day the dashboard said 20,747 and the true figure was 8,629 acquisitions.
+        try:
+            cnt = query(
+                f"""SELECT {_N_RUNS_SQL} AS n_runs, COUNT(DISTINCT srf.search_id) AS n_searches
+                      FROM delimp_sample_metadata m
+                      JOIN raw_files rf ON rf.raw_path = m.raw_path
+                      JOIN search_raw_files srf ON srf.raw_path = m.raw_path
+                     WHERE m.organism_name = ANY(%s)""",
+                (names,), tables=["delimp_sample_metadata", "raw_files", "search_raw_files"],
+                fetch="one", timeout_ms=15000) or {}
+        except Exception:  # noqa: BLE001
+            cnt = {}
+        n_runs = cnt.get("n_runs")          # None renders as a dash, never as a made-up number
+        n_searches = cnt.get("n_searches")
         # function breakdown (exclude contaminants from the biology buckets)
         buckets: dict[str, int] = {}
         for r in rows:
@@ -587,19 +654,20 @@ def species_detail(name: str) -> dict[str, Any]:
         # never bound a COUNT.
         exact = query(
             f"""SELECT {_N_GENES_SQL} AS n_genes,
-                       COUNT(DISTINCT protein_group) AS n_protein_groups
-                FROM delimp_mv_species_proteins WHERE organism_name = %s""",
-            (name,), tables=["delimp_mv_species_proteins"], fetch="one", timeout_ms=15000) or {}
+                       COUNT(DISTINCT protein_group) AS n_protein_groups,
+                       COUNT(DISTINCT protein_group) FILTER (WHERE contam) AS n_contaminants
+                FROM delimp_mv_species_proteins WHERE organism_name = ANY(%s)""",
+            (names,), tables=["delimp_mv_species_proteins"], fetch="one", timeout_ms=15000) or {}
         n_genes = int(exact.get("n_genes") or 0)
         if not n_genes:      # matview miss (species newer than the last refresh) -> sample fallback
             n_genes = len({cg for r in rows if (cg := _clean_gene_symbol(r.get("gene")))})
         # % of proteome identified — resolve this species' taxon, then clean_genes / NCBI protein-coding.
         try:
-            tax = query("SELECT MAX(organism_taxon_id) FROM delimp_sample_metadata WHERE organism_name=%s",
-                        (name,), tables=["delimp_sample_metadata"], fetch="val")
+            tax = query("SELECT MAX(organism_taxon_id) FROM delimp_sample_metadata WHERE organism_name = ANY(%s)",
+                        (names,), tables=["delimp_sample_metadata"], fetch="val")
         except Exception:  # noqa: BLE001
             tax = None
-        pct_proteome = _species_coverage(name, n_genes, tax)
+        pct_proteome = _species_coverage(name, n_genes, tax, names=names)
         # n_proteins stays the SAMPLE size (it drives the cool-stats), but n_protein_groups is the
         # exact corpus figure -- reporting the cap (a flat 25,000 for human) as a count was the same
         # bug as n_genes.
@@ -607,7 +675,11 @@ def species_detail(name: str) -> dict[str, Any]:
                 "n_protein_groups": int(exact.get("n_protein_groups") or 0)
                                     or len({r["protein_group"] for r in rows}),
                 "n_genes": n_genes, "pct_proteome": pct_proteome, "organism_taxon_id": tax,
-                "n_runs": n_runs, "n_searches": n_searches, "n_contaminants": sum(1 for r in rows if r.get("contam")),
+                "n_runs": n_runs, "n_searches": n_searches,
+                # exact when the matview answered; the sample count only as a fallback
+                "n_contaminants": (int(exact["n_contaminants"]) if exact.get("n_contaminants") is not None
+                                   else sum(1 for r in rows if r.get("contam"))),
+                "n_sampled": len(rows), "spellings": names,
                 "function_breakdown": func, "top_seen": [_slim(r) for r in top_seen],
                 "most_abundant": _slim(most_ab), "least_abundant": _slim(least_ab), "coolest_protein": cool}
     return SLOW_CACHE.get_or_set(f"species_detail_{name}", _p)
@@ -1458,14 +1530,23 @@ def protein_card_stats(protein_group: str) -> dict[str, Any]:
                 # Rattus norvegicus, Canis lupus familiaris — 2,378 raws), so this inflated the
                 # organism count on ~369k protein groups. The name is the identity here; the taxon is
                 # an annotation that happens to be missing.
-                """SELECT m.organism_name AS organism, MAX(m.organism_taxon_id) AS taxon_id,
-                          COUNT(DISTINCT p.raw_path) AS n_runs
+                # Since then the taxon is 96.8% populated, so species are grouped the way the
+                # species chart groups them (taxon, else name), spellings of one species merge,
+                # and names that are not a species ("Unknown", "translate_table: standard") drop.
+                # Runs are acquisitions (file names), not path rows.
+                f"""SELECT {_ORG_LABEL} AS organism, MAX(m.organism_taxon_id) AS taxon_id,
+                          {_N_RUNS_SQL} AS n_runs
                    FROM delimp_proteins p JOIN delimp_sample_metadata m ON m.raw_path = p.raw_path
-                   WHERE p.protein_group = %s AND m.organism_name IS NOT NULL
-                   GROUP BY m.organism_name ORDER BY n_runs DESC LIMIT 60""",
-                (pg,), tables=["delimp_proteins", "delimp_sample_metadata"]) or []
+                   JOIN raw_files rf ON rf.raw_path = p.raw_path
+                   WHERE p.protein_group = %s AND {_REAL_ORG_PRED}
+                   GROUP BY {_ORG_GROUP} ORDER BY n_runs DESC LIMIT 61""",
+                (pg,), tables=["delimp_proteins", "delimp_sample_metadata", "raw_files"]) or []
         except Exception:  # noqa: BLE001
             species = []
+            out["species_unavailable"] = True     # a timeout is not "no species annotated"
+        # 61 rows asked for so a full list is known to be cut: the card then says "60 or more".
+        out["species_capped"] = len(species) > 60
+        species = species[:60]
         out["species"] = species
         out["n_organisms"] = len(species)
         try:
@@ -1473,26 +1554,14 @@ def protein_card_stats(protein_group: str) -> dict[str, Any]:
                 """SELECT p.raw_path, p.intensity, p.search_id, s.search_name, m.organism_name
                    FROM delimp_proteins p JOIN delimp_searches s ON s.id = p.search_id
                    LEFT JOIN delimp_sample_metadata m ON m.raw_path = p.raw_path
-                   WHERE p.protein_group = %s AND p.intensity IS NOT NULL
+                   WHERE p.protein_group = %s AND p.intensity IS NOT NULL AND p.intensity <> 'NaN'
                    ORDER BY p.intensity DESC LIMIT 1""",
                 (pg,), tables=["delimp_proteins", "delimp_searches", "delimp_sample_metadata"], fetch="one")
         except Exception:  # noqa: BLE001
             top_run = None
         out["top_run"] = top_run
-        mine = agg.get("mean_intensity")
-        if mine is not None:
-            try:
-                pr = query(
-                    """SELECT COUNT(*) FILTER (WHERE intensity < %s) AS below,
-                              COUNT(*) FILTER (WHERE intensity IS NOT NULL) AS total
-                       FROM delimp_proteins TABLESAMPLE SYSTEM (2)""",
-                    (float(mine),), tables=["delimp_proteins"], fetch="one", timeout_ms=12000)
-            except Exception:  # noqa: BLE001
-                pr = None
-            if pr and pr.get("total"):
-                out["abundance_percentile"] = round(100.0 * pr["below"] / pr["total"], 1)
-                out["abundance_sample_n"] = int(pr["total"])
-                out["abundance_sampled"] = True
+        # No abundance percentile. It compared this protein's mean intensity, pooled over engines
+        # whose scales differ about 100-fold, with single measurements from a page sample.
         if agg.get("any_contaminant") or _looks_contaminant(pg):
             out["contaminant"] = _contaminant_flair(pg, agg.get("gene"))
         return out
@@ -1735,16 +1804,18 @@ def species_showcase() -> dict[str, Any]:
         try:
             runs = query(
                 f"""
-                SELECT organism_name AS organism,
+                SELECT {_ORG_LABEL} AS organism,
                        MAX(organism_taxon_id) AS organism_taxon_id,
-                       COUNT(*) AS n_runs
+                       ARRAY_AGG(DISTINCT organism_name) AS names,
+                       {_N_RUNS_SQL} AS n_runs
                 FROM delimp_sample_metadata m
+                JOIN raw_files rf ON rf.raw_path = m.raw_path
                 WHERE EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)
                   AND {_REAL_ORG_PRED}
-                GROUP BY organism_name
+                GROUP BY {_ORG_GROUP}
                 ORDER BY n_runs DESC
                 """,
-                tables=["delimp_sample_metadata", "search_raw_files"],
+                tables=["delimp_sample_metadata", "search_raw_files", "raw_files"],
             )
         except Exception:  # noqa: BLE001
             runs = []
@@ -1784,11 +1855,26 @@ def species_showcase() -> dict[str, Any]:
                 tables=["delimp_mv_species_proteins"])
         except Exception:  # noqa: BLE001 - matview not built yet
             prot = []
+        # One row per SPECIES. The matview is keyed by stored spelling, and one species arrives
+        # under several, so its rows are folded onto the species label the run list uses, keeping
+        # the spelling with the most genes (distinct counts cannot be added across spellings).
+        # Names that are not a species at all ("translate_table: standard") have no run row and drop.
+        label_of = {n: r["organism"] for r in runs for n in (r.get("names") or [])}
+        names_by_org = {r["organism"]: list(r.get("names") or [r["organism"]]) for r in runs}
+        folded: dict[str, dict] = {}
+        for r in prot:
+            lab = label_of.get(r["organism"])
+            if not lab:
+                continue
+            if lab not in folded or int(r["n_genes"] or 0) > int(folded[lab]["n_genes"] or 0):
+                folded[lab] = dict(r, organism=lab)
+        prot = sorted(folded.values(), key=lambda r: -int(r["n_genes"] or 0))
         pref = _proteome_reference()
         tid_by_org = {r["organism"]: r.get("organism_taxon_id") for r in runs}
         most_proteins = [{"organism": r["organism"], "n_genes": int(r["n_genes"] or 0),
                           "n_protein_groups": int(r["n_protein_groups"] or 0),
-                          "pct_proteome": _species_coverage(r["organism"], int(r["n_genes"] or 0), tid_by_org.get(r["organism"]), pref)}
+                          "pct_proteome": _species_coverage(r["organism"], int(r["n_genes"] or 0), tid_by_org.get(r["organism"]), pref,
+                                                            names=names_by_org.get(r["organism"]))}
                          for r in prot[:8]]
 
         # --- heuristic taxonomic breadth (by genus) ---
@@ -1827,7 +1913,8 @@ def species_showcase() -> dict[str, Any]:
             "n_runs": int(r["n_runs"] or 0),
             "n_genes": genes_by_org.get(r["organism"]),
             "n_protein_groups": prot_by_org.get(r["organism"]),
-            "pct_proteome": _species_coverage(r["organism"], genes_by_org.get(r["organism"]), r.get("organism_taxon_id"), pref),
+            "pct_proteome": _species_coverage(r["organism"], genes_by_org.get(r["organism"]), r.get("organism_taxon_id"), pref,
+                                              names=names_by_org.get(r["organism"])),
             "taxon_group": _taxon_group(r["organism"]),
         } for r in runs]
 
@@ -1955,11 +2042,33 @@ def top_proteins(limit: int = 40) -> list[dict[str, Any]]:
 def top_genes(limit: int = 40) -> list[dict[str, Any]]:
     def _p():
         try:
-            return query(
+            rows = query(
                 "SELECT gene, n_groups, n_searches, n_runs FROM delimp_mv_top_genes "
+                "WHERE lower(gene) NOT IN ('nan', 'none', 'null', 'na') "
                 "ORDER BY n_runs DESC, n_searches DESC LIMIT %s",
                 (int(limit),), tables=["delimp_mv_top_genes"],
             )
+            # Mark genes that are mostly contaminant entries. The list is led by keratins and
+            # trypsin (KRT10, KRT1, KRT9, KRT2, PRSS1 on 2026-12-29), which are handling and
+            # reagent, not the most common biology. "Mostly" and not "ever": one flagged group
+            # must not mark a real gene such as C3 or ALB.
+            try:
+                fl = query(
+                    """SELECT gene, AVG(contam::int) AS share FROM delimp_mv_species_proteins
+                        WHERE gene = ANY(%s) GROUP BY gene""",
+                    ([r["gene"] for r in rows],), tables=["delimp_mv_species_proteins"])
+                share = {r["gene"]: float(r["share"] or 0) for r in fl}
+                for r in rows:
+                    g = (r["gene"] or "").upper()
+                    # keratins and trypsin are handling and reagent in nearly every sample
+                    r["mostly_contaminant"] = bool(re.match(r"^(KRT\d|KRTAP|PRSS[12]$)", g))
+                    # ALB, C3 and the like are in contaminant lists (bovine serum) AND are real
+                    # biology in plasma, so they get a softer note, not the contaminant tag
+                    r["in_contaminant_lists"] = (not r["mostly_contaminant"]
+                                                 and share.get(r["gene"], 0) >= 0.5)
+            except Exception:  # noqa: BLE001 - flag unavailable; the list still shows
+                pass
+            return rows
         except Exception:  # noqa: BLE001 - mv not built -> instant pg_stats approximation
             mcv = estimate_value_distribution("delimp_proteins", "gene") or []
             mcv = [m for m in mcv if m["value"]]
@@ -1981,7 +2090,7 @@ def word_leaderboard(scan_n: int = 30000) -> list[dict[str, Any]]:
         try:  # precomputed over ALL peptides (cheap read — a few hundred word rows)
             rows = query(
                 "SELECT word, category, n_peptides, n_obs, example FROM delimp_word_leaderboard "
-                "ORDER BY n_obs DESC, n_peptides DESC, word LIMIT 2000",
+                "ORDER BY n_obs DESC, n_peptides DESC, word LIMIT 20000",
                 tables=["delimp_word_leaderboard"],
             )
             if rows:
@@ -4136,19 +4245,46 @@ def multi_engine_runs(limit: int = 200) -> list[dict[str, Any]]:
                       MAX(m.organism_name)                                  AS organism,
                       MAX(rf.platform)                                      AS platform,
                       MAX(rf.instrument_model)                              AS instrument,
-                      SUM(f.n_precursors)                                   AS sum_precursors
+                      MAX(f.n_precursors)                                   AS max_precursors
                  FROM search_raw_files f
                  JOIN raw_files rf ON rf.raw_path = f.raw_path
                  JOIN delimp_searches s ON s.id = f.search_id
                  LEFT JOIN delimp_sample_metadata m ON m.raw_path = f.raw_path
                 GROUP BY rf.raw_basename
                HAVING COUNT(DISTINCT s.search_engine) > 1
-                ORDER BY COUNT(DISTINCT s.search_engine) DESC, SUM(f.n_precursors) DESC
+                ORDER BY COUNT(DISTINCT s.search_engine) DESC, MAX(f.n_precursors) DESC
                 LIMIT %s""",
             (min(int(limit), 500),),
             tables=["search_raw_files", "raw_files", "delimp_searches", "delimp_sample_metadata"])
         return [dict(r) for r in rows]
     return SLOW_CACHE.get_or_set(f"multi_engine_runs:{limit}", _p)
+
+
+def multi_engine_totals() -> dict[str, Any]:
+    """Exact totals for the comparison page's stat cards. The page used to compute them from the
+    LIMITed run list, so "Multi-engine runs" could never read above the limit. A LIMIT may bound a
+    list; it must never bound a count."""
+    def _p() -> dict[str, Any]:
+        r = query(
+            """WITH per_run AS (
+                 SELECT rf.raw_basename,
+                        MAX(COALESCE(m.organism_taxon_id::text, 'name:' || m.organism_name)) AS org,
+                        ARRAY_AGG(DISTINCT s.search_engine) AS engines
+                   FROM search_raw_files f
+                   JOIN raw_files rf ON rf.raw_path = f.raw_path
+                   JOIN delimp_searches s ON s.id = f.search_id
+                   LEFT JOIN delimp_sample_metadata m ON m.raw_path = f.raw_path
+                  GROUP BY rf.raw_basename
+                 HAVING COUNT(DISTINCT s.search_engine) > 1)
+               SELECT COUNT(*) AS n_runs,
+                      MAX(array_length(engines, 1)) AS max_engines,
+                      COUNT(DISTINCT org) AS n_organisms,
+                      (SELECT COUNT(DISTINCT e) FROM per_run, UNNEST(engines) AS e) AS n_engines
+                 FROM per_run""",
+            tables=["search_raw_files", "raw_files", "delimp_searches", "delimp_sample_metadata"],
+            fetch="one")
+        return dict(r) if r else {}
+    return SLOW_CACHE.get_or_set("multi_engine_totals", _p)
 
 
 def resolve_run_key(key: str) -> str:
@@ -4449,6 +4585,17 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
         # If the k=1 population sits at the same intensity and q-value as k=N, the extra depth is
         # simply found. If it clusters near the noise floor, engines are reaching deeper -- a
         # legitimate choice, but not the same claim.
+        #
+        # Intensity is taken RELATIVE TO EACH ENGINE'S OWN MEDIAN before pooling. The engines do
+        # not share a scale (median protein intensity 2,131 in Spectronaut against 291,239 in
+        # DIA-NN, 2026-12-29), so pooling raw values made a group look weak or strong according to
+        # which engine contributed its rows, not how strong the signals were.
+        eng_med: dict[str, float] = {}
+        for e in names:
+            v = sorted(math.log10(r["intensity"]) for r in rowd[e].values()
+                       if r.get("intensity") and r["intensity"] > 0)
+            if v:
+                eng_med[e] = v[len(v)//2]
         consensus = []
         seen_keys: dict[tuple, int] = {}
         for e in names:
@@ -4460,8 +4607,8 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
                 for key, r in rowd[e].items():
                     if seen_keys.get(key) != k_level:
                         continue
-                    if r.get("intensity") and r["intensity"] > 0:
-                        ints.append(math.log10(r["intensity"]))
+                    if r.get("intensity") and r["intensity"] > 0 and e in eng_med:
+                        ints.append(math.log10(r["intensity"]) - eng_med[e])
                     if r.get("q_value") is not None:
                         qs.append(r["q_value"])
             n_keys = sum(1 for v in seen_keys.values() if v == k_level)
@@ -4470,6 +4617,7 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
                 "n_engines": k_level, "n_precursors": n_keys,
                 "median_log10_intensity": (ints[len(ints)//2] if ints else None),
                 "median_q": (qs[len(qs)//2] if qs else None),
+                "intensity_relative_to_engine_median": True,
                 "n_quantified": len(ints)})
 
         core_prec = set.intersection(*prec.values())
@@ -4635,8 +4783,11 @@ def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "")
                       "median_log10_ratio": med_ratio,
                       "fold_offset": (10**med_ratio if med_ratio is not None else None)},
             "rt": _phys("rt", 1.0), "im": _phys("im", 0.05),
+            # Each engine's unique set is compared with the shared set ON THAT ENGINE'S OWN SCALE.
+            # "shared" alone (engine A's values) beside "only_b" (engine B's values) compared two
+            # scales and read the unit difference as weakness.
             "profile": {"shared": _profile(both, da), "only_a": _profile(ka - kb, da),
-                        "only_b": _profile(kb - ka, db_)},
+                        "shared_b": _profile(both, db_), "only_b": _profile(kb - ka, db_)},
             "protein": prot,
         }
     return SLOW_CACHE.get_or_set(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p)
@@ -4687,7 +4838,14 @@ def engine_run_xic(raw_basename: str, per_class: int = 8) -> dict[str, Any]:
         if not rows:
             return {"raw_basename": raw_basename, "shared": [], "unique": [], "n_available": 0}
 
-        n_eng_on_run = max((r["n_eng"] or 0) for r in rows)
+        # The number of engines on this run comes from the searches, not from the sampled rows.
+        # Taken from the sample (400 rows by MS1 apex), a run with 3 engines whose strongest
+        # traces were all found by 2 was headed "found by all 2 engines".
+        try:
+            n_searched = len({x["search_engine"] for x in engine_run_searches(raw_basename)})
+        except Exception:  # noqa: BLE001
+            n_searched = 0
+        n_eng_on_run = max(n_searched, max((r["n_eng"] or 0) for r in rows))
 
         def _trim(r):
             """Downsample nothing, but keep only what a sparkline needs: a trace is ~50 points and
@@ -4884,9 +5042,12 @@ def engine_species_summary(limit: int = 60) -> list[dict[str, Any]]:
                    JOIN delimp_searches s ON s.id = f.search_id
                    LEFT JOIN delimp_sample_metadata m ON m.raw_path = f.raw_path
                   GROUP BY rf.raw_basename)
+               -- One row per RUN. This used to cross-join UNNEST(engines) before COUNT(*), which
+               -- counted a run once per engine: 22,457 "runs" for 10,714 (2026-12-29).
                SELECT organism, COUNT(*) AS n_runs, MAX(n_engines) AS max_engines,
-                      ARRAY_AGG(DISTINCT e) AS engines
-                 FROM per_run, UNNEST(engines) AS e
+                      (SELECT ARRAY_AGG(DISTINCT e) FROM per_run p2, UNNEST(p2.engines) AS e
+                        WHERE p2.organism = per_run.organism AND p2.n_engines > 1) AS engines
+                 FROM per_run
                 WHERE n_engines > 1 AND organism IS NOT NULL
                 GROUP BY organism
                 ORDER BY COUNT(*) DESC
