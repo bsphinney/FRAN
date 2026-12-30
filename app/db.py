@@ -601,7 +601,10 @@ class TTLCache:
         # means a transient failure (timeout under load, matview mid-refresh) — caching it would
         # stick the failure for the whole TTL (the bug that left the proteins showcase "not ready"
         # for 30 min after a blip). Leaving it uncached means the next request simply retries.
-        if value:
+        # Nor a PARTIAL one: a producer that lost one of its blocks to a timeout marks the dict
+        # "_partial", and it is returned once but not kept, so the next request retries instead of
+        # showing "Organisms 0" for the whole TTL.
+        if value and not (isinstance(value, dict) and value.get("_partial")):
             with self._lock:
                 self._store[key] = (now, value)
         return value

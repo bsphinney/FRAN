@@ -77,6 +77,17 @@ _ORG_LABEL = (
 )
 _ORG_STRIP_RE = r"'\s*\(.*$|\s+subsp\..*$|\s+serotype\s.*$|\s+serovar\s.*$|\s+str\.\s.*$'"
 
+# How many SPECIES the corpus holds: taxa, then folded onto the display label, so two strain
+# taxa of one species ("Saccharomyces cerevisiae" and its S288c strain) are one. The dashboard,
+# the proteins showcase and the species showcase all use this, so they agree (135 taxa, 124
+# species on 2026-12-29).
+_N_SPECIES_SQL = (
+    f"SELECT COUNT(DISTINCT lab) FROM (SELECT {_ORG_LABEL} AS lab FROM delimp_sample_metadata m "
+    f"WHERE {_REAL_ORG_PRED} "
+    "AND EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path) "
+    f"GROUP BY {_ORG_GROUP}) q"
+)
+
 # A RUN is one acquisition, identified by its file name. raw_files and delimp_sample_metadata are
 # keyed by raw_path, and the same acquisition is stored under more than one path (copies on two
 # drives, re-ingests): on 2026-12-29 there were 45,402 path rows for 19,011 file names, and
@@ -103,10 +114,12 @@ def _org_names(name: str) -> list[str]:
                                      OR regexp_replace(organism_name, {_ORG_STRIP_RE}, '') = %s))""",
                 (name, name, name, name), tables=["delimp_sample_metadata"])
             names = sorted({r["organism_name"] for r in rows if r.get("organism_name")})
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - returned empty, which the cache does not keep
             names = []
-        return names or [name]
-    return SLOW_CACHE.get_or_set(f"org_names_{name}", _p)
+        return names
+    # A failed or empty lookup falls back to the one name for THIS request only; caching the
+    # fallback would pin a species page to a single spelling for 30 minutes.
+    return SLOW_CACHE.get_or_set(f"org_names_{name}", _p) or [name]
 
 
 # Complement: a run whose organism is NOT identified (NULL/empty/sentinel) — counted as
@@ -315,8 +328,7 @@ def overview_counts() -> dict[str, Any]:
         # Species, not spellings: grouped by taxon like the species chart, and only runs a search
         # references. Counting names gave 141 for 136 taxa.
         organisms = _exact_or_none(
-            f"SELECT COUNT(DISTINCT {_ORG_GROUP}) FROM delimp_sample_metadata m WHERE {_REAL_ORG_PRED} "
-            "AND EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)",
+            _N_SPECIES_SQL,
             "delimp_sample_metadata",
         )
         acquisitions = _exact_or_none(
@@ -1622,17 +1634,24 @@ def proteins_showcase() -> dict[str, Any]:
         if not cc or not cc[0]["total"]:
             return {}
         cc = cc[0]
+        partial = False       # any block lost to a timeout: return it once, do not cache it
         try:
-            n_org = query("SELECT COUNT(DISTINCT organism_name) AS n FROM delimp_mv_species_proteins",
-                          tables=["delimp_mv_species_proteins"], fetch="val") or 0
+            # Species, the same count the dashboard shows (by taxon, real organisms, runs a search
+            # references). It was COUNT(DISTINCT organism_name) over the matview: spellings, plus
+            # entries such as "translate_table: standard".
+            n_org = query(
+                _N_SPECIES_SQL,
+                tables=["delimp_sample_metadata", "search_raw_files"], fetch="val")
         except Exception:  # noqa: BLE001
-            n_org = 0
+            n_org, partial = None, True
 
         def _topq(where, order, lim):
+            nonlocal partial
             try:
                 return query(f"SELECT {COLS} FROM delimp_mv_protein_agg WHERE {where} ORDER BY {order} LIMIT {int(lim)}",
                              tables=["delimp_mv_protein_agg"], timeout_ms=15000)
             except Exception:  # noqa: BLE001
+                partial = True
                 return []
 
         def _item(r):
@@ -1671,7 +1690,7 @@ def proteins_showcase() -> dict[str, Any]:
                          "AND upper(split_part(gene,';',1)) = ANY(%s)", (list(_FUN_PROTEINS.keys()),),
                          tables=["delimp_mv_protein_agg"], timeout_ms=15000)
         except Exception:  # noqa: BLE001
-            whim = []
+            whim, partial = [], True
         for r in sorted(whim, key=lambda r: -(r["sum_runs"] or 0)):
             g = _showcase_first_gene(r["gene"]).upper()
             if g in _FUN_PROTEINS and g not in seen_genes:
@@ -1691,7 +1710,7 @@ def proteins_showcase() -> dict[str, Any]:
                           OR upper(split_part(gene,';',1)) ~ %s) GROUP BY 1""",
                 (_CLASS_EXACT, _CLASS_PREFIX_RE), tables=["delimp_mv_protein_agg"], timeout_ms=20000)
         except Exception:  # noqa: BLE001
-            fb = []
+            fb, partial = [], True
         for r in fb:
             lbl = _classify_gene(r["g"])
             if lbl != "Other":
@@ -1699,11 +1718,13 @@ def proteins_showcase() -> dict[str, Any]:
         function_breakdown = sorted(({"label": k, "n": v} for k, v in buckets.items()), key=lambda x: -x["n"])
 
         return {"hero": {"total_protein_groups": cc["total"], "n_biology": cc["n_bio"], "n_contaminants": cc["n_contam"],
-                         "n_multi_species": cc["n_multi"], "n_organisms": int(n_org), "n_whimsical": len(whimsical),
+                         "n_multi_species": cc["n_multi"], "n_organisms": (int(n_org) if n_org is not None else None),
+                         "n_whimsical": len(whimsical),
                          "max_species_reach": cc["max_reach"] or 0},
                 "well_traveled": well_traveled, "biology_conserved": biology_conserved, "whimsical": whimsical,
                 "function_breakdown": function_breakdown, "contaminant_gallery": contaminant_gallery,
-                "most_abundant": most_abundant, "most_peptides": most_peptides}
+                "most_abundant": most_abundant, "most_peptides": most_peptides,
+                "_partial": partial}
     return SLOW_CACHE.get_or_set("proteins_showcase", _p)
 
 
@@ -1820,10 +1841,20 @@ def species_showcase() -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             runs = []
         if not runs:
-            return {"available": False}
+            return {"available": False, "_partial": True}
 
         total_species = len({r["organism"] for r in runs})
-        total_runs = sum(int(r["n_runs"] or 0) for r in runs)
+        # Counted directly: a file stored under two species labels is in two rows above, so
+        # their sum ran past the corpus (19,513 for 19,011 acquisitions).
+        try:
+            total_runs = int(query(
+                f"""SELECT {_N_RUNS_SQL} FROM delimp_sample_metadata m
+                    JOIN raw_files rf ON rf.raw_path = m.raw_path
+                    WHERE EXISTS (SELECT 1 FROM search_raw_files srf WHERE srf.raw_path = m.raw_path)
+                      AND {_REAL_ORG_PRED}""",
+                tables=["delimp_sample_metadata", "search_raw_files", "raw_files"], fetch="val"))
+        except Exception:  # noqa: BLE001
+            total_runs = None
 
         def _run_item(r):
             return {"organism": r["organism"], "organism_taxon_id": r.get("organism_taxon_id"),
@@ -1837,6 +1868,7 @@ def species_showcase() -> dict[str, Any]:
         n_seen_once = sum(1 for r in runs if (r["n_runs"] or 0) == 1)
 
         # --- per-species protein-group counts from the indexed matview (cheap) ---
+        prot_failed = False
         try:
             # n_genes = honest "proteome depth". Two layers of over-count to strip:
             #  1. protein_group STRINGS triple-count (same protein in many group combos across FASTAs).
@@ -1854,7 +1886,7 @@ def species_showcase() -> dict[str, Any]:
                    ORDER BY n_genes DESC""",
                 tables=["delimp_mv_species_proteins"])
         except Exception:  # noqa: BLE001 - matview not built yet
-            prot = []
+            prot, prot_failed = [], True
         # One row per SPECIES. The matview is keyed by stored spelling, and one species arrives
         # under several, so its rows are folded onto the species label the run list uses, keeping
         # the spelling with the most genes (distinct counts cannot be added across spellings).
@@ -1919,7 +1951,7 @@ def species_showcase() -> dict[str, Any]:
         } for r in runs]
 
         return {
-            "available": True,
+            "available": True, "_partial": prot_failed,
             "hero": {"total_species": total_species, "total_runs": total_runs,
                      "n_seen_once": n_seen_once,
                      "n_with_proteome": len(prot)},
@@ -2039,6 +2071,29 @@ def top_proteins(limit: int = 40) -> list[dict[str, Any]]:
     return SLOW_CACHE.get_or_set(f"top_prot_{limit}", _p)
 
 
+def _fold_gene_case(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per gene symbol ignoring case: ALB (human, cow) and Alb (mouse, rat) are one gene
+    stored two ways, and the leaderboard listed them as two. A run is one species in nearly every
+    case, so the run counts of the spellings add; searches and groups add the same way. The
+    most-seen spelling is kept as the name, and `spellings` lists them all when there are several.
+    Composite names ("ALB;AFP") are left alone: their runs overlap the single-gene rows."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        k = (r["gene"] or "").strip().upper()
+        cur = out.get(k)
+        if cur is None:
+            out[k] = dict(r, spellings=[r["gene"]])
+            continue
+        for c in ("n_runs", "n_searches", "n_groups"):
+            cur[c] = (cur[c] or 0) + (r[c] or 0)
+        cur["spellings"].append(r["gene"])
+    res = sorted(out.values(), key=lambda r: (-(r["n_runs"] or 0), -(r["n_searches"] or 0)))
+    for r in res:
+        if len(r["spellings"]) == 1:
+            del r["spellings"]
+    return res
+
+
 def top_genes(limit: int = 40) -> list[dict[str, Any]]:
     def _p():
         try:
@@ -2046,8 +2101,9 @@ def top_genes(limit: int = 40) -> list[dict[str, Any]]:
                 "SELECT gene, n_groups, n_searches, n_runs FROM delimp_mv_top_genes "
                 "WHERE lower(gene) NOT IN ('nan', 'none', 'null', 'na') "
                 "ORDER BY n_runs DESC, n_searches DESC LIMIT %s",
-                (int(limit),), tables=["delimp_mv_top_genes"],
+                (int(limit) * 4,), tables=["delimp_mv_top_genes"],
             )
+            rows = _fold_gene_case(rows)[:int(limit)]
             # Mark genes that are mostly contaminant entries. The list is led by keratins and
             # trypsin (KRT10, KRT1, KRT9, KRT2, PRSS1 on 2026-12-29), which are handling and
             # reagent, not the most common biology. "Mostly" and not "ever": one flagged group
@@ -2056,8 +2112,12 @@ def top_genes(limit: int = 40) -> list[dict[str, Any]]:
                 fl = query(
                     """SELECT gene, AVG(contam::int) AS share FROM delimp_mv_species_proteins
                         WHERE gene = ANY(%s) GROUP BY gene""",
-                    ([r["gene"] for r in rows],), tables=["delimp_mv_species_proteins"])
-                share = {r["gene"]: float(r["share"] or 0) for r in fl}
+                    ([g for r in rows for g in r.get("spellings", [r["gene"]])],),
+                    tables=["delimp_mv_species_proteins"])
+                share = {}
+                for r in fl:        # a gene keeps the highest share among its spellings
+                    k = (r["gene"] or "").strip().upper()
+                    share[k] = max(share.get(k, 0.0), float(r["share"] or 0))
                 for r in rows:
                     g = (r["gene"] or "").upper()
                     # keratins and trypsin are handling and reagent in nearly every sample
@@ -2065,7 +2125,7 @@ def top_genes(limit: int = 40) -> list[dict[str, Any]]:
                     # ALB, C3 and the like are in contaminant lists (bovine serum) AND are real
                     # biology in plasma, so they get a softer note, not the contaminant tag
                     r["in_contaminant_lists"] = (not r["mostly_contaminant"]
-                                                 and share.get(r["gene"], 0) >= 0.5)
+                                                 and share.get(g.strip(), 0) >= 0.5)
             except Exception:  # noqa: BLE001 - flag unavailable; the list still shows
                 pass
             return rows
@@ -3741,22 +3801,30 @@ def peptide_interference(stripped_seq: str, mz_tol: float = 0.01,
 
     def _producer():
         transitions, partners = [], {}
-        n_scanned = n_failed = 0
+        n_scanned = n_failed = n_cut = 0
         for label, mz, rt0, ch in targets[:12]:
             # delimp_xic_fragment is delimp_precursor_xic.fragments flattened to one row per
             # fragment with a btree on mz (ingest/build_xic_fragment_index.py). The old form —
             # jsonb_array_elements over 264k rows with no usable index — timed out on all 12 of 12
             # transitions for DLTDYLMK; this returns the same rows in ~0.1 s.
             try:
+                # One row per PEPTIDE, the one closest in retention time, so the count below is a
+                # count of peptides. The plain LIMIT 3000 returned fragment rows in no order: a
+                # common m/z filled it with many rows of a few peptides, and the page showed that
+                # arbitrary subset as "N peptides share". 3001 asked for, so a cut list is known.
                 rows = query(
-                    """SELECT stripped_seq, charge, rt_apex
+                    """SELECT DISTINCT ON (stripped_seq) stripped_seq, charge, rt_apex
                        FROM delimp_xic_fragment
                        WHERE stripped_seq <> %s AND mz BETWEEN %s AND %s
-                       LIMIT 3000""",
-                    (seq, mz - mz_tol, mz + mz_tol), tables=["delimp_xic_fragment"], timeout_ms=5000,
+                       ORDER BY stripped_seq, abs(rt_apex - %s) NULLS LAST
+                       LIMIT 3001""",
+                    (seq, mz - mz_tol, mz + mz_tol, rt0 if rt0 is not None else 0.0),
+                    tables=["delimp_xic_fragment"], timeout_ms=5000,
                 )
                 n_scanned += 1
+                fell_back = False
             except Exception:  # noqa: BLE001 — index table absent (not built yet) or scan too slow
+                fell_back = True
                 try:  # fall back to the original scan so the panel still works on a fresh deploy
                     rows = query(
                         """SELECT x.stripped_seq, x.charge, x.rt_apex
@@ -3770,8 +3838,10 @@ def peptide_interference(stripped_seq: str, mz_tol: float = 0.01,
                 except Exception:  # noqa: BLE001 — genuinely could not measure this transition
                     n_failed += 1
                     continue
+            cut = len(rows) > 3000 or (len(rows) == 3000 and fell_back)   # cap hit: a floor
+            n_cut += 1 if cut else 0
             seen, co = set(), 0
-            for r in rows:
+            for r in rows[:3000]:
                 p = r["stripped_seq"]
                 if p in seen:
                     continue
@@ -3788,7 +3858,7 @@ def peptide_interference(stripped_seq: str, mz_tol: float = 0.01,
                 if dRT is not None:
                     pe["min_dRT"] = dRT if pe["min_dRT"] is None else min(pe["min_dRT"], dRT)
             transitions.append({"label": label, "mz": round(mz, 4), "charge": ch,
-                                "n_sharing": len(seen), "n_co_eluting": co})
+                                "n_sharing": len(seen), "n_co_eluting": co, "at_least": cut})
         for pe in partners.values():
             if pe["min_dRT"] is not None:
                 pe["min_dRT"] = round(pe["min_dRT"], 3)
@@ -3802,6 +3872,7 @@ def peptide_interference(stripped_seq: str, mz_tol: float = 0.01,
         return {"available": True, "stripped_seq": seq, "rt_window": rt_window, "mz_tol": mz_tol,
                 "transitions": transitions, "partners": plist,
                 "n_transitions": len(targets[:12]), "n_scanned": n_scanned, "n_failed": n_failed,
+                "n_transitions_total": len(targets), "n_capped": n_cut,
                 "complete": n_failed == 0 and n_scanned > 0}
 
     return SLOW_CACHE.get_or_set(f"interf_{seq}", _producer)

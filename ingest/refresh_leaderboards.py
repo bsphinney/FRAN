@@ -234,7 +234,12 @@ def _swap(cur, con):
         cur.execute("""SELECT DISTINCT r.rolname FROM pg_class c, aclexplode(c.relacl) a
                          JOIN pg_roles r ON r.oid = a.grantee
                         WHERE c.relname = %s AND a.privilege_type = 'SELECT'""", (mv,))
-        grants[mv] = [r[0] for r in cur.fetchall()]
+        grants[mv] = ['"%s"' % r[0] for r in cur.fetchall()]
+        # a grant to PUBLIC has grantee 0, which is not a role and is missed by the join above
+        cur.execute("""SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
+                        WHERE c.relname = %s AND a.grantee = 0 AND a.privilege_type = 'SELECT'""", (mv,))
+        if cur.fetchone():
+            grants[mv].append("PUBLIC")
     idx = {mv: re.findall(r"\b(idx_[a-z0-9_]+)\b", _CREATE[mv]) for mv in _MVS}
     con.autocommit = False
     try:
@@ -245,7 +250,7 @@ def _swap(cur, con):
             for i in dict.fromkeys(idx[mv]):
                 cur.execute(f"ALTER INDEX {i}_new RENAME TO {i}")
             for role in grants[mv]:
-                cur.execute(f'GRANT SELECT ON {mv} TO "{role}"')
+                cur.execute(f"GRANT SELECT ON {mv} TO {role}")
         con.commit()
     except Exception:
         con.rollback()

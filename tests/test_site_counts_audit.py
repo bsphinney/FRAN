@@ -48,7 +48,8 @@ def test_engine_stat_cards_come_from_exact_totals():
 
 
 def test_organism_count_is_by_taxon():
-    assert "COUNT(DISTINCT {_ORG_GROUP}) FROM delimp_sample_metadata" in _fn(Q, "overview_counts")
+    assert "_N_SPECIES_SQL," in _fn(Q, "overview_counts") and "_N_SPECIES_SQL," in _fn(Q, "proteins_showcase")
+    assert "GROUP BY {_ORG_GROUP}) q" in Q.split("_N_SPECIES_SQL = (")[1][:400]
 
 
 def test_no_cross_engine_abundance_claims():
@@ -75,3 +76,51 @@ def test_summary_tables_count_files_and_sample_the_scatter():
     assert "COUNT(DISTINCT raw_path) AS n_runs" not in MV
     assert "ORDER BY md5(stripped_seq || charge::text) LIMIT 20000" in MV
     assert "COALESCE(organism_taxon_id::text, 'name:' || organism_name)) AS n_species" in MV
+
+
+def _load(name, upto):
+    """Exec one pure function out of queries.py (importing the module needs a database)."""
+    a = Q.index(f"def {name}(")
+    ns = {"Any": object}
+    exec(Q[a:Q.index(upto, a)], ns)
+    return ns[name]
+
+
+def test_gene_rows_differing_only_by_case_are_one_gene():
+    fold = _load("_fold_gene_case", "\n\n\ndef top_genes(")
+    rows = [{"gene": "ALB", "n_groups": 3, "n_searches": 10, "n_runs": 100},
+            {"gene": "KRT1", "n_groups": 1, "n_searches": 9, "n_runs": 90},
+            {"gene": "Alb", "n_groups": 2, "n_searches": 4, "n_runs": 40},
+            {"gene": "ALB;AFP", "n_groups": 1, "n_searches": 1, "n_runs": 5}]
+    out = fold(rows)
+    assert [r["gene"] for r in out] == ["ALB", "KRT1", "ALB;AFP"]
+    assert out[0]["n_runs"] == 140 and out[0]["spellings"] == ["ALB", "Alb"]
+    assert "spellings" not in out[1]
+    assert rows[0]["n_runs"] == 100          # the input rows are not changed
+
+
+def test_partial_results_are_not_cached():
+    import importlib.util
+    import sys
+    import types
+    for m in ("psycopg2", "psycopg2.pool", "psycopg2.extras"):
+        sys.modules.setdefault(m, types.ModuleType(m))
+    src = open(os.path.join(ROOT, "app", "db.py")).read()
+    a = src.index("class TTLCache:")
+    ns = {"threading": __import__("threading"), "time": __import__("time"), "Any": object}
+    exec(src[a:src.index("\n\n\n", a)], ns)
+    c, calls = ns["TTLCache"](60), []
+
+    def prod():
+        calls.append(1)
+        return {"x": 1, "_partial": len(calls) == 1}
+    assert c.get_or_set("k", prod)["_partial"] is True
+    assert c.get_or_set("k", prod)["_partial"] is False and len(calls) == 2
+    c.get_or_set("k", prod)
+    assert len(calls) == 2                   # the complete result is kept
+
+
+def test_interference_counts_peptides_not_fragment_rows():
+    body = _fn(Q, "peptide_interference")
+    assert "SELECT DISTINCT ON (stripped_seq) stripped_seq, charge, rt_apex" in body
+    assert '"at_least": cut' in body and "t.at_least?'at least '" in JS

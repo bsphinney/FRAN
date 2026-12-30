@@ -531,7 +531,7 @@ const _HM_MODES=[['cv','Varies most — your samples'],['abundance','Most abunda
                   ['rarity','Rarest — across the corpus'],['corpus_abundance','Most abundant — across the corpus']];
 const _HM_MODE_DESC={cv:'how much each protein varies between your samples',
   abundance:'its mean amount across your samples',
-  rarity:'how few corpus searches have ever seen it',
+  rarity:'how few corpus searches quantified this gene name (a dataset searched twice counts twice)',
   corpus_abundance:'where it typically ranks within a run, averaged over every corpus search that saw it'};
 // Mirrors app.queries._MATRIX_FILTERS exactly — token, group heading, human label. The server
 // drops anything outside this vocabulary, so a token here that doesn't match a server token just
@@ -656,8 +656,8 @@ async function renderSearchMatrix(searchId, mode){
     const lo=reaches[0], hi=reaches[reaches.length-1];
     const legend=`<div class="flex flex-wrap items-center gap-5 text-[11px] text-slate-500 mb-3">
       <span><b class="text-slate-300">cells</b>&nbsp;low<span style="display:inline-block;width:132px;height:9px;border-radius:5px;vertical-align:middle;margin:0 7px;background:linear-gradient(90deg,${_hmViridis(0)},${_hmViridis(.25)},${_hmViridis(.5)},${_hmViridis(.75)},${_hmViridis(1)})"></span>high&nbsp;<span class="text-slate-500">log2 ${d.quantity==='maxlfq'?'MaxLFQ (run-normalised)':'summed precursor intensity (not run-normalised)'}, z-scored per protein</span></span>
-      <span><span style="display:inline-block;width:11px;height:11px;background:#111a2b;border:1px solid rgba(255,255,255,.09);border-radius:2px;vertical-align:middle"></span> not identified</span>
-      <span><b class="text-slate-300">strip 1</b>&nbsp;rare<span style="display:inline-block;width:132px;height:9px;border-radius:5px;vertical-align:middle;margin:0 7px;background:linear-gradient(90deg,${_hmRarityColour(0)},${_hmRarityColour(.33)},${_hmRarityColour(.66)},${_hmRarityColour(1)})"></span>common&nbsp;<span class="text-slate-500">corpus searches with this gene${reaches.length?` (${fmt(lo)}–${fmt(hi)} here)`:''}</span></span>
+      <span><span style="display:inline-block;width:11px;height:11px;background:#111a2b;border:1px solid rgba(255,255,255,.09);border-radius:2px;vertical-align:middle"></span> no intensity reported</span>
+      <span><b class="text-slate-300">strip 1</b>&nbsp;rare<span style="display:inline-block;width:132px;height:9px;border-radius:5px;vertical-align:middle;margin:0 7px;background:linear-gradient(90deg,${_hmRarityColour(0)},${_hmRarityColour(.33)},${_hmRarityColour(.66)},${_hmRarityColour(1)})"></span>common&nbsp;<span class="text-slate-500">corpus searches that quantified this gene name${reaches.length?` (${fmt(lo)}–${fmt(hi)} here)`:''}</span></span>
       <span><span style="display:inline-block;width:11px;height:11px;background:#243049;border-radius:2px;vertical-align:middle"></span> rarity not computed</span>
       <span><b class="text-slate-300">strip 2</b> <span style="display:inline-block;width:11px;height:11px;background:#f43f5e;border-radius:2px;vertical-align:middle"></span> flagged contaminant</span></div>`;
     const scoped=(_hmMode==='rarity'||_hmMode==='corpus_abundance')?'':' — <b>this search only</b>';
@@ -1102,7 +1102,7 @@ async function loadInterference(seq){
     const tr=(x.transitions||[]).map(t=>`<div class="flex items-center gap-2 text-[11px] py-0.5">
         <span class="font-mono w-14 text-slate-300">${esc(t.label)}</span>
         <span class="text-slate-500 w-20">m/z ${fmtF(t.mz,3)}</span>
-        <span class="flex-1">${t.n_sharing} peptides share · <span class="${t.n_co_eluting>0?'text-amber-300':'text-emerald-300'}">${t.n_co_eluting} co-elute</span></span></div>`).join('');
+        <span class="flex-1">${t.at_least?'at least ':''}${fmt(t.n_sharing)} peptides share · <span class="${t.n_co_eluting>0?'text-amber-300':'text-emerald-300'}">${t.n_co_eluting} co-elute</span></span></div>`).join('');
     const partners=(x.partners||[]).filter(p=>p.co_eluting>0).slice(0,24).map(p=>`
         <tr class="row-hover border-b border-white/5 cursor-pointer" onclick="go('peptide','${encodeURIComponent(p.peptide)}')">
           <td class="py-1.5 px-2 font-mono text-accent-400">${esc(p.peptide)}</td>
@@ -1581,7 +1581,7 @@ async function renderHighlights(section){
       ['Protein','Gene','Runs'],(d.proteins||[]).map(r=>[`<span class="font-mono text-xs text-white">${esc(r.protein_group)}</span>`,geneCell(r.gene),fmt(r.n_runs)]),
       (d.proteins||[]).map(r=>`go('protein','${encodeURIComponent(r.protein_group)}')`));
     $('#lb_gene').innerHTML=`<h3 class="font-bold text-white mb-1">🧫 Most common genes</h3><p class="text-[11px] text-slate-500 mb-2">Ranked by runs seen in. Keratins and trypsin lead because they are in nearly every sample as contaminants; they are tagged, not removed.</p>`+lbTable(
-      ['Gene','Groups','Runs'],(d.genes||[]).map(r=>[`<span class="text-accent-400 hover:underline">${esc(r.gene)}</span>${r.mostly_contaminant?' <span class="text-[10px] text-rose-300" title="most protein groups of this gene are contaminant entries (handling or reagent)">contaminant</span>':''}${r.in_contaminant_lists?' <span class="text-[10px] text-slate-500" title="often matched to a contaminant-list entry (for example bovine serum proteins); also real biology in many samples">also in contaminant lists</span>':''}${r.approximate?' <span class="text-[10px] text-slate-500">approx.</span>':''}`,fmt(r.n_groups),fmt(r.n_runs)]),
+      ['Gene','Groups','Runs'],(d.genes||[]).map(r=>[`<span class="text-accent-400 hover:underline">${esc(r.gene)}</span>${r.spellings?` <span class="text-[10px] text-slate-500" title="stored as: ${esc(r.spellings.join(', '))}">${r.spellings.length} spellings</span>`:''}${r.mostly_contaminant?' <span class="text-[10px] text-rose-300" title="most protein groups of this gene are contaminant entries (handling or reagent)">contaminant</span>':''}${r.in_contaminant_lists?' <span class="text-[10px] text-slate-500" title="often matched to a contaminant-list entry (for example bovine serum proteins); also real biology in many samples">also in contaminant lists</span>':''}${r.approximate?' <span class="text-[10px] text-slate-500">approx.</span>':''}`,fmt(r.n_groups),fmt(r.n_runs)]),
       (d.genes||[]).map(r=>`go('gene','${encodeURIComponent(r.gene)}')`));
   }).catch(e=>{ ['lb_pep','lb_prot','lb_gene'].forEach(id=>{const el=$('#'+id); if(el)el.innerHTML=empty(e.message);}); });
   api('/api/wordhunt').then(d=>{
@@ -1920,7 +1920,7 @@ async function renderProteinsShowcase(){
     const orgPill=o=>o&&o!=='Unknown'?`<span onclick="event.stopPropagation();go('species','${(o||'').replace(/'/g,"\\'")}')" class="cursor-pointer hover:underline text-slate-300" title="${esc(o)}${commonName(o)?` (${esc(commonName(o))})`:''}">${esc(o)}${commonName(o)?` <span class="text-slate-500">${esc(commonName(o))}</span>`:''}</span>`:'<span class="text-slate-500">—</span>';
     const hero=`<div class="glass card p-5 fade-in mb-5"><div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
       ${stat('Protein groups',fmt(H.total_protein_groups))}${stat('Biology (non-contaminant)',fmt(H.n_biology))}${stat('Multi-species',fmt(H.n_multi_species))}
-      ${stat('Contaminant groups',fmt(H.n_contaminants))}${stat('Organisms',fmt(H.n_organisms))}${stat('Whimsically named',fmt(H.n_whimsical))}</div></div>`;
+      ${stat('Contaminant groups',fmt(H.n_contaminants))}${stat('Organisms',H.n_organisms!=null?fmt(H.n_organisms):'—')}${stat('Whimsically named',fmt(H.n_whimsical))}</div></div>`;
     const wt=s.well_traveled||[];
     const descCell=p=>p.blurb?`<span class="text-[11px] text-slate-300">${esc(p.blurb)}</span>`:'<span class="text-slate-600">—</span>';
     const wtRows=wt.map(p=>[`<span class="font-mono text-xs ${p.is_contaminant?'text-rose-300':'text-white'}">${esc(p.protein_group)}</span>${p.is_contaminant?' <span class="text-[9px] px-1 py-0.5 rounded bg-rose-500/15 text-rose-300 align-middle">contaminant</span>':''}`,p.gene?geneCell(p.gene):'—',descCell(p),`<span class="font-bold text-accent-400">${fmt(p.n_species)}</span>`,fmt(p.sum_runs),orgPill(p.top_organism)]);
