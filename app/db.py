@@ -384,7 +384,7 @@ def query(
       tables: the set of public tables this query reads — validated against the
               allowlist before execution. This is the structural guard that
               makes querying the internal layer impossible.
-      fetch: "all" | "one" | "val" | "none".
+      fetch: "all" | "one" | "val" | "none" | "tuples" (all rows as plain tuples).
       timeout_ms: optional per-statement timeout. Lets heavy precursor-heap reads
               (scatter sample, big aggregates) fail fast and release their pooled
               connection instead of holding it for the full 30s connection-level
@@ -418,13 +418,16 @@ def query(
     for attempt in range(_QUERY_ATTEMPTS):
         try:
             with _POOL.connection() as conn:
-                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                # fetch="tuples": plain tuples, for the few reads that return hundreds of thousands of
+                # rows. A RealDictRow costs about 2 kB each; 500,000 of them took the 1.75 GB app down.
+                factory = None if fetch == "tuples" else psycopg2.extras.RealDictCursor
+                with conn.cursor(cursor_factory=factory) as cur:
                     cur.execute("SET statement_timeout = %s", (int(eff_timeout),))
                     if work_mem:
                         cur.execute("SET work_mem = %s", (work_mem,))
                     try:
                         cur.execute(sql, params)
-                        if fetch == "all":
+                        if fetch in ("all", "tuples"):
                             return cur.fetchall()
                         if fetch == "one":
                             return cur.fetchone()
