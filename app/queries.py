@@ -4559,21 +4559,89 @@ def _cmp_code_stamp() -> str:
         return "nocode"
 
 
-def _cmp_store_path(key: str, run: str):
-    """File for this result, or None when saving is off or the run's searches cannot be read."""
-    d = _cmp_store_dir()
-    if not d or not run:
+def _cmp_run_state(run: str):
+    """(real run name, the run's searches, state list) or None. The state is what a result depends
+    on: which searches cover the run, when each was loaded and how many rows it has here."""
+    if not run:
         return None
     try:
-        searches = engine_run_searches(resolve_run_key(run))
+        real = resolve_run_key(run)
+        searches = engine_run_searches(real)
     except Exception:
         return None
     if len(searches) < 2:
         return None
     state = sorted((str(s["search_id"]), str(s.get("ingested_at")), str(s.get("n_in_this_run")))
                    for s in searches)
-    stamp = _hashlib.sha1(_json.dumps([key, state, _cmp_code_stamp()]).encode()).hexdigest()
+    return real, searches, state
+
+
+def _cmp_state_hash(state) -> str:
+    return _hashlib.sha1(_json.dumps(state).encode()).hexdigest()
+
+
+def _cmp_store_path(key: str, run: str, rs=None):
+    """File for this result, or None when saving is off or the run's searches cannot be read."""
+    d = _cmp_store_dir()
+    if not d or not run:
+        return None
+    rs = rs or _cmp_run_state(run)
+    if not rs:
+        return None
+    stamp = _hashlib.sha1(_json.dumps([key, rs[2], _cmp_code_stamp()]).encode()).hexdigest()
     return os.path.join(d, stamp + ".json")
+
+
+# COMPUTED AHEAD. ingest/precompute_engine_comparisons.py fills delimp_engine_comparison for the
+# runs the comparison page lists, so the FIRST visit to one of them is a single small read
+# instead of every engine's rows. A row is used only while its state matches the run's searches
+# now and its result_version matches this code. BUMP THE VERSION whenever the all-engines or pair
+# result changes shape or meaning; older rows are then ignored until the job runs again.
+_CMP_RESULT_VERSION = 1
+_CMP_PRE_OFF_UNTIL = [0.0]
+
+
+def _cmp_pair_names(searches, engine_a: str, engine_b: str):
+    """The pair a request resolves to, by the same rule engine_comparison applies."""
+    names = sorted({s["search_engine"] for s in searches})
+    a = engine_a if engine_a in names else names[0]
+    b = engine_b if engine_b in names else next((n for n in names if n != a), "")
+    return a, b
+
+
+def _cmp_pre_read(rs, pre, run: str):
+    """The computed-ahead result for this request, or None. Never raises: before the table exists,
+    or when the database is slow, the caller simply computes as before."""
+    if not rs or not pre or _time.time() < _CMP_PRE_OFF_UNTIL[0]:
+        return None
+    real, searches, state = rs
+    kind, a, b = pre
+    if kind == "pair":
+        a, b = _cmp_pair_names(searches, a, b)
+    try:
+        row = query(
+            """SELECT result FROM delimp_engine_comparison
+                WHERE raw_basename = %s AND kind = %s AND engine_a = %s AND engine_b = %s
+                  AND state_hash = %s AND result_version = %s""",
+            (real, kind, a, b, _cmp_state_hash(state), _CMP_RESULT_VERSION),
+            tables=["delimp_engine_comparison"], fetch="one", timeout_ms=5000)
+    except Exception as e:
+        # No table yet: stop asking for ten minutes. A timeout or a busy pool is no reason to
+        # switch this off for every run; that is exactly when a stored result is worth most.
+        if "does not exist" in str(e) or type(e).__name__ == "UndefinedTable":
+            _CMP_PRE_OFF_UNTIL[0] = _time.time() + 600.0
+        return None
+    val = row.get("result") if row else None
+    if isinstance(val, str):
+        try:
+            val = _json.loads(val)
+        except ValueError:
+            return None
+    if not isinstance(val, dict) or not val or val.get("error"):
+        return None
+    if "raw_basename" in val:
+        val["raw_basename"] = run        # the name the caller used (public key or real name)
+    return val
 
 
 def _cmp_store_read(path):
@@ -4622,11 +4690,16 @@ def _cmp_store_write(path, value) -> None:
         pass
 
 
-def _cmp_cached(key: str, producer, run: str = ""):
+def _cmp_cached(key: str, producer, run: str = "", pre=None):
     hit = SLOW_CACHE.cached(key)
     if hit is not None:
         return hit
-    path = _cmp_store_path(key, run)
+    rs = _cmp_run_state(run) if (pre or _cmp_store_dir()) else None
+    ahead = _cmp_pre_read(rs, pre, run)
+    if ahead is not None:
+        SLOW_CACHE.put(key, ahead)
+        return ahead
+    path = _cmp_store_path(key, run, rs)
     saved = _cmp_store_read(path)
     if saved is not None:
         SLOW_CACHE.put(key, saved)
@@ -4923,7 +4996,7 @@ def engine_comparison_all(raw_basename: str) -> dict[str, Any]:
             "consensus_quality": consensus,
         }
 
-    return _cmp_cached(f"engine_comparison_all:{raw_basename}", _p, raw_basename)
+    return _cmp_cached(f"engine_comparison_all:{raw_basename}", _p, raw_basename, ("all", "", ""))
 
 
 def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "") -> dict[str, Any]:
@@ -5049,7 +5122,8 @@ def engine_comparison(raw_basename: str, engine_a: str = "", engine_b: str = "")
                         "shared_b": _profile(both, db_), "only_b": _profile(kb - ka, db_)},
             "protein": prot,
         }
-    return _cmp_cached(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p, raw_basename)
+    return _cmp_cached(f"engine_comparison:{raw_basename}:{engine_a}:{engine_b}", _p, raw_basename,
+                       ("pair", engine_a, engine_b))
 
 
 def engine_run_xic(raw_basename: str, per_class: int = 8) -> dict[str, Any]:

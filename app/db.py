@@ -52,6 +52,10 @@ PUBLIC_TABLES: frozenset[str] = frozenset(
         # XIC Lance registry: search_id -> lane dataset path + counts (no customer data). Locates a
         # peptide's measured chromatogram in franfragments/xic for the /xic fallback (observed_xic).
         "delimp_xic_lane",
+        # engine-comparison results computed ahead by ingest/precompute_engine_comparisons.py.
+        # Holds only what the comparison page already shows; run and search names in it are
+        # redacted on the way out like every other response.
+        "delimp_engine_comparison",
         # precomputed leaderboard snapshots (Highlights) — full GROUP BY over millions of
         # precursor rows times out live on PG Farm, so these are refreshed offline.
         "delimp_mv_top_peptides",
