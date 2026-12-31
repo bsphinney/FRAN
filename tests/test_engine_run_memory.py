@@ -116,3 +116,14 @@ def test_a_waiter_gives_up_with_a_busy_answer_instead_of_parking_forever(monkeyp
     assert out.get("busy") and "error" in out
     assert q.SLOW_CACHE.cached(key) is None       # the busy answer is not kept
     assert q._cmp_cached(key, lambda: {"ok": True}) == {"ok": True}
+
+
+def test_read_connections_notice_a_dead_server(monkeypatch):
+    """A read on a dead connection must fail, not wait for ever (the site hung on 2026-12-31)."""
+    from app import db
+    monkeypatch.setenv("DELIMP_PG_PASSWORD", "eyJx.y.z")
+    monkeypatch.delenv("DELIMP_PG_SECRET", raising=False)
+    monkeypatch.delenv("DELIMP_PG_TOKEN_FILE", raising=False)
+    kw = db._conn_kwargs()
+    assert kw["keepalives"] == 1
+    assert kw["keepalives_idle"] + kw["keepalives_interval"] * kw["keepalives_count"] <= 120
