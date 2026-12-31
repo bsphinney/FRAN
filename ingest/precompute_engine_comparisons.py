@@ -27,6 +27,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -105,6 +106,27 @@ def _write_conn():
     return con
 
 
+def _watchdog(beat, limit_s, check_s=30, _exit=os._exit):
+    """End the process if one run makes no progress for `limit_s` seconds.
+
+    The app's read connections have no TCP keepalive, so a database restart can leave a read
+    waiting for ever with no error (a 300-run job sat 11 hours on one run on 2026-12-31). A
+    blocked libpq read cannot be interrupted from Python, so the only safe way out is to exit:
+    nothing is half-written (one transaction per run) and the next start resumes after the
+    last stored run.
+    """
+    def watch():
+        while True:
+            time.sleep(check_s)
+            if time.time() - beat[0] > limit_s:
+                print(f"no progress for {limit_s}s on one run: exiting so the job fails visibly",
+                      flush=True)
+                _exit(4)
+    th = threading.Thread(target=watch, daemon=True, name="precompute-watchdog")
+    th.start()
+    return th
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--ddl", action="store_true", help="print the table definition and stop")
@@ -113,6 +135,13 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int, default=300, help="how many runs of the page's list")
     ap.add_argument("--max-runs", type=int, default=0, help="stop after computing this many runs")
     ap.add_argument("--force", action="store_true", help="compute even when the stored result is current")
+    ap.add_argument("--run-limit-s", type=int, default=3600,
+                    help="exit with status 4 if no read or write finishes for this long "
+                         "(0 = no limit)")
+    ap.add_argument("--read-timeout-s", type=int, default=900,
+                    help="database time limit for one engine's rows (the page's own limit is 60 s)")
+    ap.add_argument("--stop-after-failures", type=int, default=5,
+                    help="give up after this many runs fail in a row")
     a = ap.parse_args(argv)
     if a.ddl:
         print(DDL)
@@ -123,6 +152,27 @@ def main(argv=None) -> int:
     # The job always COMPUTES. Without this the app functions it calls would hand back the stored
     # row for a current run, and --force would rewrite the same row without refreshing anything.
     q._CMP_PRE_OFF_UNTIL[0] = float("inf")
+    # The page gives each read 60 s so a visitor is not left hanging. This job has no visitor, and
+    # during an ingest one engine's rows for a deep run take longer than that: on the first try
+    # every run failed on the limit (2026-12-30).
+    _app_query, _floor = q.query, a.read_timeout_s * 1000
+    # Progress mark for the watchdog. It moves at every read, not only at every run: a deep run
+    # makes many reads of up to --read-timeout-s each, and a limit counted per run would end a
+    # slow but healthy run, which the next start would then meet again at the same place.
+    beat = [time.time()]
+
+    def _patient_query(sql, params=None, **kw):
+        if kw.get("timeout_ms"):
+            kw["timeout_ms"] = max(kw["timeout_ms"], _floor)
+        beat[0] = time.time()
+        try:
+            return _app_query(sql, params, **kw)
+        finally:
+            beat[0] = time.time()
+    q.query = _patient_query
+    # The page drops a run's rows after 10 minutes. With reads this slow that would make every
+    # pair of a deep run read all the rows again; this job holds one run at a time anyway.
+    q._RUN_ROWS_TTL = 6 * 3600.0
 
     runs = a.run or [r["raw_basename"] for r in q.multi_engine_runs(a.limit)]
     print(f"{len(runs)} run(s) to check; result_version {q._CMP_RESULT_VERSION}", flush=True)
@@ -135,8 +185,13 @@ def main(argv=None) -> int:
         cur.execute(DDL)
         con.commit()
 
-    n_cur = n_done = n_fail = n_rows = 0
+    if a.apply and a.run_limit_s:
+        # One read may be tried three times by the app before it gives up.
+        _watchdog(beat, max(a.run_limit_s, 3 * a.read_timeout_s + 300))
+
+    n_cur = n_done = n_fail = n_rows = n_streak = 0
     for i, run in enumerate(runs, 1):
+        beat[0] = time.time()
         rs = q._cmp_run_state(run)
         if not rs:
             continue
@@ -151,7 +206,10 @@ def main(argv=None) -> int:
             if done:
                 n_cur += 1
                 continue
-        if a.max_runs and n_done >= a.max_runs:
+        if a.max_runs and n_done + n_fail >= a.max_runs:
+            break
+        if a.stop_after_failures and n_streak >= a.stop_after_failures:
+            print(f"stopping: {n_streak} runs failed in a row", flush=True)
             break
         if not a.apply:
             n_done += 1
@@ -166,6 +224,7 @@ def main(argv=None) -> int:
             if not rs2 or q._cmp_state_hash(rs2[2]) != h:
                 print(f"[{i}/{len(runs)}] searches changed during the read; skipped", flush=True)
                 n_fail += 1
+                n_streak += 1
                 continue
             # One transaction per run: the skip check above looks at the 'all' row only, so a run
             # must never be left with a new 'all' row and old pair rows.
@@ -177,6 +236,7 @@ def main(argv=None) -> int:
             con.commit()
             n_rows += len(payload)
             n_done += 1
+            n_streak = 0
             print(f"[{i}/{len(runs)}] {len(searches)} searches, {len(res)} results, "
                   f"{time.time() - t:.0f}s", flush=True)
         except Exception as e:                   # one bad run must not stop the rest
@@ -185,6 +245,7 @@ def main(argv=None) -> int:
             except Exception:
                 pass
             n_fail += 1
+            n_streak += 1
             print(f"[{i}/{len(runs)}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True)
     verb = "computed" if a.apply else "would compute"
     print(f"done: {verb} {n_done} run(s), {n_cur} already current, {n_fail} failed, "
