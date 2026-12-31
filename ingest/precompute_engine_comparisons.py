@@ -27,6 +27,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -105,6 +106,27 @@ def _write_conn():
     return con
 
 
+def _watchdog(beat, limit_s, check_s=30, _exit=os._exit):
+    """End the process if one run makes no progress for `limit_s` seconds.
+
+    The app's read connections have no TCP keepalive, so a database restart can leave a read
+    waiting for ever with no error (a 300-run job sat 11 hours on one run on 2026-12-31). A
+    blocked libpq read cannot be interrupted from Python, so the only safe way out is to exit:
+    nothing is half-written (one transaction per run) and the next start resumes after the
+    last stored run.
+    """
+    def watch():
+        while True:
+            time.sleep(check_s)
+            if time.time() - beat[0] > limit_s:
+                print(f"no progress for {limit_s}s on one run: exiting so the job fails visibly",
+                      flush=True)
+                _exit(4)
+    th = threading.Thread(target=watch, daemon=True, name="precompute-watchdog")
+    th.start()
+    return th
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--ddl", action="store_true", help="print the table definition and stop")
@@ -113,6 +135,9 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int, default=300, help="how many runs of the page's list")
     ap.add_argument("--max-runs", type=int, default=0, help="stop after computing this many runs")
     ap.add_argument("--force", action="store_true", help="compute even when the stored result is current")
+    ap.add_argument("--run-limit-s", type=int, default=3600,
+                    help="exit with status 4 if one run makes no progress for this long "
+                         "(0 = no limit)")
     ap.add_argument("--read-timeout-s", type=int, default=900,
                     help="database time limit for one engine's rows (the page's own limit is 60 s)")
     ap.add_argument("--stop-after-failures", type=int, default=5,
@@ -149,8 +174,13 @@ def main(argv=None) -> int:
         cur.execute(DDL)
         con.commit()
 
+    beat = [time.time()]
+    if a.apply and a.run_limit_s:
+        _watchdog(beat, a.run_limit_s)
+
     n_cur = n_done = n_fail = n_rows = n_streak = 0
     for i, run in enumerate(runs, 1):
+        beat[0] = time.time()
         rs = q._cmp_run_state(run)
         if not rs:
             continue
