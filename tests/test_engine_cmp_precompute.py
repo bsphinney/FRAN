@@ -192,3 +192,20 @@ def test_a_run_is_written_in_one_transaction(env, monkeypatch):
 def test_a_current_run_is_skipped_without_force(env, monkeypatch):
     rc, log = _job(monkeypatch, env, current=True, argv=["--apply", "--run", "REAL"])
     assert not any(s.startswith("INSERT") for s, _ in log)
+
+
+def test_the_job_gives_reads_more_time_than_the_page_and_stops_after_repeated_failures(env, monkeypatch):
+    seen = []
+    def q_fake(sql, params=None, **kw):
+        seen.append(kw.get("timeout_ms"))
+        return None
+    monkeypatch.setattr(q, "query", q_fake)
+    log = []
+    monkeypatch.setattr(pre, "_write_conn", lambda: _Con(log, False))
+    def boom(rb):
+        q.query("SELECT 1", (), tables=["delimp_precursors"], timeout_ms=60000)
+        raise RuntimeError("statement timeout")
+    monkeypatch.setattr(q, "engine_comparison_all", boom)
+    rc = pre.main(["--apply", "--run", "A", "--run", "B", "--run", "C", "--run", "D",
+                   "--read-timeout-s", "900", "--stop-after-failures", "2"])
+    assert rc == 1 and seen == [900000, 900000]              # two tries, then it gave up

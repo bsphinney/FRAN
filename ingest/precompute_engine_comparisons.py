@@ -113,6 +113,10 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int, default=300, help="how many runs of the page's list")
     ap.add_argument("--max-runs", type=int, default=0, help="stop after computing this many runs")
     ap.add_argument("--force", action="store_true", help="compute even when the stored result is current")
+    ap.add_argument("--read-timeout-s", type=int, default=900,
+                    help="database time limit for one engine's rows (the page's own limit is 60 s)")
+    ap.add_argument("--stop-after-failures", type=int, default=5,
+                    help="give up after this many runs fail in a row")
     a = ap.parse_args(argv)
     if a.ddl:
         print(DDL)
@@ -123,6 +127,16 @@ def main(argv=None) -> int:
     # The job always COMPUTES. Without this the app functions it calls would hand back the stored
     # row for a current run, and --force would rewrite the same row without refreshing anything.
     q._CMP_PRE_OFF_UNTIL[0] = float("inf")
+    # The page gives each read 60 s so a visitor is not left hanging. This job has no visitor, and
+    # during an ingest one engine's rows for a deep run take longer than that: on the first try
+    # every run failed on the limit (2026-12-30).
+    _app_query, _floor = q.query, a.read_timeout_s * 1000
+
+    def _patient_query(sql, params=None, **kw):
+        if kw.get("timeout_ms"):
+            kw["timeout_ms"] = max(kw["timeout_ms"], _floor)
+        return _app_query(sql, params, **kw)
+    q.query = _patient_query
 
     runs = a.run or [r["raw_basename"] for r in q.multi_engine_runs(a.limit)]
     print(f"{len(runs)} run(s) to check; result_version {q._CMP_RESULT_VERSION}", flush=True)
@@ -135,7 +149,7 @@ def main(argv=None) -> int:
         cur.execute(DDL)
         con.commit()
 
-    n_cur = n_done = n_fail = n_rows = 0
+    n_cur = n_done = n_fail = n_rows = n_streak = 0
     for i, run in enumerate(runs, 1):
         rs = q._cmp_run_state(run)
         if not rs:
@@ -151,7 +165,10 @@ def main(argv=None) -> int:
             if done:
                 n_cur += 1
                 continue
-        if a.max_runs and n_done >= a.max_runs:
+        if a.max_runs and n_done + n_fail >= a.max_runs:
+            break
+        if a.stop_after_failures and n_streak >= a.stop_after_failures:
+            print(f"stopping: {n_streak} runs failed in a row", flush=True)
             break
         if not a.apply:
             n_done += 1
@@ -177,6 +194,7 @@ def main(argv=None) -> int:
             con.commit()
             n_rows += len(payload)
             n_done += 1
+            n_streak = 0
             print(f"[{i}/{len(runs)}] {len(searches)} searches, {len(res)} results, "
                   f"{time.time() - t:.0f}s", flush=True)
         except Exception as e:                   # one bad run must not stop the rest
@@ -185,6 +203,7 @@ def main(argv=None) -> int:
             except Exception:
                 pass
             n_fail += 1
+            n_streak += 1
             print(f"[{i}/{len(runs)}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True)
     verb = "computed" if a.apply else "would compute"
     print(f"done: {verb} {n_done} run(s), {n_cur} already current, {n_fail} failed, "
