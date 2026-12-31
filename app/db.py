@@ -289,6 +289,11 @@ def _conn_kwargs() -> dict[str, Any]:
         password=password,
         sslmode=sslmode,
         connect_timeout=20,
+        # Notice a dead connection. Without these a database restart or a dropped network path
+        # leaves a read waiting for ever with no error: every worker ends up waiting, and the
+        # whole site, /health included, stops answering until the app is restarted (2026-12-31).
+        # The server is probed after 30 s of silence and given up on after about a minute more.
+        keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=6,
         # Force a read-only session at the server. Any write attempt errors.
         options="-c default_transaction_read_only=on -c statement_timeout=30000",
         application_name="delimp-corpus-browser",
