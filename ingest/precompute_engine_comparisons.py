@@ -136,7 +136,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-runs", type=int, default=0, help="stop after computing this many runs")
     ap.add_argument("--force", action="store_true", help="compute even when the stored result is current")
     ap.add_argument("--run-limit-s", type=int, default=3600,
-                    help="exit with status 4 if one run makes no progress for this long "
+                    help="exit with status 4 if no read or write finishes for this long "
                          "(0 = no limit)")
     ap.add_argument("--read-timeout-s", type=int, default=900,
                     help="database time limit for one engine's rows (the page's own limit is 60 s)")
@@ -156,12 +156,23 @@ def main(argv=None) -> int:
     # during an ingest one engine's rows for a deep run take longer than that: on the first try
     # every run failed on the limit (2026-12-30).
     _app_query, _floor = q.query, a.read_timeout_s * 1000
+    # Progress mark for the watchdog. It moves at every read, not only at every run: a deep run
+    # makes many reads of up to --read-timeout-s each, and a limit counted per run would end a
+    # slow but healthy run, which the next start would then meet again at the same place.
+    beat = [time.time()]
 
     def _patient_query(sql, params=None, **kw):
         if kw.get("timeout_ms"):
             kw["timeout_ms"] = max(kw["timeout_ms"], _floor)
-        return _app_query(sql, params, **kw)
+        beat[0] = time.time()
+        try:
+            return _app_query(sql, params, **kw)
+        finally:
+            beat[0] = time.time()
     q.query = _patient_query
+    # The page drops a run's rows after 10 minutes. With reads this slow that would make every
+    # pair of a deep run read all the rows again; this job holds one run at a time anyway.
+    q._RUN_ROWS_TTL = 6 * 3600.0
 
     runs = a.run or [r["raw_basename"] for r in q.multi_engine_runs(a.limit)]
     print(f"{len(runs)} run(s) to check; result_version {q._CMP_RESULT_VERSION}", flush=True)
@@ -174,9 +185,9 @@ def main(argv=None) -> int:
         cur.execute(DDL)
         con.commit()
 
-    beat = [time.time()]
     if a.apply and a.run_limit_s:
-        _watchdog(beat, a.run_limit_s)
+        # One read may be tried three times by the app before it gives up.
+        _watchdog(beat, max(a.run_limit_s, 3 * a.read_timeout_s + 300))
 
     n_cur = n_done = n_fail = n_rows = n_streak = 0
     for i, run in enumerate(runs, 1):
@@ -213,6 +224,7 @@ def main(argv=None) -> int:
             if not rs2 or q._cmp_state_hash(rs2[2]) != h:
                 print(f"[{i}/{len(runs)}] searches changed during the read; skipped", flush=True)
                 n_fail += 1
+                n_streak += 1
                 continue
             # One transaction per run: the skip check above looks at the 'all' row only, so a run
             # must never be left with a new 'all' row and old pair rows.
